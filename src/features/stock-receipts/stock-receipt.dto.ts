@@ -4,6 +4,7 @@ import {
   IsInt,
   IsMongoId,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Max,
@@ -76,6 +77,23 @@ export class StockBalanceQueryDto {
   @Min(1)
   @Max(100)
   limit = 25;
+}
+
+export class ResolveReceiptInvestigationDto {
+  @IsUUID('4')
+  caseId: string;
+
+  @IsMongoId()
+  originalActorId: string;
+
+  @IsUUID('4')
+  intentId: string;
+}
+
+export function caseAuditId(organizationId: string, caseId: string) {
+  return digest(
+    JSON.stringify(['stock-receipt-case/v1', organizationId.toLowerCase(), caseId.toLowerCase()]),
+  ).slice(0, 24);
 }
 
 export function canonicalReceipt(dto: ReceiveStockDto) {

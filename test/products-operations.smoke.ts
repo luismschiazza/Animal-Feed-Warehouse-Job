@@ -226,6 +226,24 @@ async function main() {
       .set('Idempotency-Key', intent);
     assert.equal(lookup.status, 200);
     assert.deepEqual(lookup.body, received.body);
+    const investigation = await http()
+      .post('/api/stock-receipt-investigations/resolve')
+      .auth(token, { type: 'bearer' })
+      .send({
+        caseId: randomUUID(),
+        originalActorId: user.id,
+        intentId: intent,
+      });
+    assert.equal(investigation.status, 200);
+    assert.deepEqual(investigation.body, { status: 'confirmed', receipt: received.body });
+    assert.equal(
+      await admin.models.SecurityAuditRecord.countDocuments({
+        event: AuditEvent.STOCK_RECEIPT_INVESTIGATION,
+        result: 'allowed',
+      }),
+      1,
+    );
+    console.info('PASS exact stock investigation with restricted Mongo ACL and synchronous audit.');
     const physical = await http()
       .get('/api/stock-balances?productId=' + bulk.body.id)
       .auth(token, { type: 'bearer' });
