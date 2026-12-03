@@ -18,6 +18,7 @@ import { MeetingsModule } from '@/features/meeting/meeting.module';
 import { ProductsModule } from '@/features/products/products.module';
 import { StockLocationsModule } from '@/features/stock-locations/stock-locations.module';
 import { StockReceiptsModule } from '@/features/stock-receipts/stock-receipts.module';
+import { StockTraceModule } from '@/features/stock-trace/stock-trace.module';
 import { UsersModule } from '@/features/users/users.module';
 import { DatabaseModule } from '@/insfrastructure/database/database.module';
 import { AppController } from './controllers/app.controller';
@@ -50,6 +51,7 @@ import { AppService } from './services/app.service';
     ProductsModule,
     StockLocationsModule,
     StockReceiptsModule,
+    StockTraceModule,
     GradesModule,
     SeedModule,
   ],

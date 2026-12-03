@@ -24,6 +24,8 @@ import { StockLocationsModule } from '@/features/stock-locations/stock-locations
 import { StockLocationsService } from '@/features/stock-locations/stock-locations.service';
 import { StockReceiptsModule } from '@/features/stock-receipts/stock-receipts.module';
 import { StockReceiptsService } from '@/features/stock-receipts/stock-receipts.service';
+import { StockTraceModule } from '@/features/stock-trace/stock-trace.module';
+import { TRACE_COLLECTION, traceCollection } from '@/features/stock-trace/stock-trace.store';
 
 describe('Store products — real HTTP, original authentication and two Mongo pools', () => {
   const database = `products_test_${randomUUID().replace(/-/g, '')}`;
@@ -114,6 +116,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
         ProductsModule,
         StockLocationsModule,
         StockReceiptsModule,
+        StockTraceModule,
       ],
     }).compile();
     const connection = module.get<Connection>(getConnectionToken());
@@ -198,6 +201,238 @@ describe('Store products — real HTTP, original authentication and two Mongo po
   afterAll(async () => {
     if (db?.name === database) await db.dropDatabase();
     for (const app of apps ?? []) await app.close();
+  });
+
+  describe('synthetic stock trace', () => {
+    const base = '/api/stock-trace';
+    const previous = {
+      receipts: process.env.STOCK_RECEIPTS_SYNTHETIC,
+      trace: process.env.STOCK_TRACE_SYNTHETIC,
+    };
+    const declaration = { lot: '123-AB', expiry: '2099-02-28' };
+    const verified = { ...declaration, reason: 'Checked label and synthetic source document' };
+    const operator = () => traceCollection(db);
+    const send = (path: string, body: object, token = tokenA, key = randomUUID(), pool = 0) =>
+      http(pool)
+        .post(base + path)
+        .auth(token, { type: 'bearer' })
+        .set('Idempotency-Key', key)
+        .send(body);
+    const inspect = (id: string, token = tokenA) =>
+      http().get(`${base}/receipts/${id}`).auth(token, { type: 'bearer' });
+    const receive = (dto: object, token = tokenA, key = randomUUID()) =>
+      send('/receipts', dto, token, key);
+    const review = (id: string, token = tokenA, key = randomUUID(), dto = verified, pool = 0) =>
+      send(`/receipts/${id}/regularize`, dto, token, key, pool);
+    const notify = (id: string, result: string, key = randomUUID(), pool = 0) =>
+      send(`/notices/${id}/simulate`, { result }, tokenA, key, pool);
+
+    async function stock(token = tokenA) {
+      const p = await post(product(), token);
+      const l = await http()
+        .post('/api/stock-locations')
+        .auth(token, { type: 'bearer' })
+        .send({ code: 'BALCAO', name: 'Balcão rastreado' });
+      expect([p.status, l.status]).toEqual([201, 201]);
+      return { productId: p.body.id, locationId: l.body.id, quantity: 2 };
+    }
+
+    async function member(role: Role, orgs = [a]) {
+      const email = `member-${randomUUID()}@example.test`;
+      const user = await model('User').create({
+        name: 'Trace fixture member',
+        email,
+        password: await bcrypt.hash(password, 4),
+        status: 'active',
+        roles: [Role.CUSTOMER],
+      });
+      const tokens: string[] = [];
+      for (const organizationId of orgs) {
+        await model('OrganizationMembership').create({
+          userId: user._id,
+          organizationId,
+          roles: [role],
+          status: 'active',
+        });
+        const login = await http()
+          .post('/api/auth/login')
+          .send({ email, password, organizationId: organizationId.toString() });
+        expect(login.status).toBe(201);
+        tokens.push(login.body.access_token);
+      }
+      return { id: user.id as string, tokens };
+    }
+
+    beforeAll(async () => {
+      await db.db.createCollection(TRACE_COLLECTION);
+    });
+    beforeEach(async () => {
+      process.env.STOCK_RECEIPTS_SYNTHETIC = 'true';
+      process.env.STOCK_TRACE_SYNTHETIC = 'true';
+      await operator().deleteMany({});
+    });
+    afterEach(() => {
+      if (previous.receipts === undefined) delete process.env.STOCK_RECEIPTS_SYNTHETIC;
+      else process.env.STOCK_RECEIPTS_SYNTHETIC = previous.receipts;
+      if (previous.trace === undefined) delete process.env.STOCK_TRACE_SYNTHETIC;
+      else process.env.STOCK_TRACE_SYNTHETIC = previous.trace;
+    });
+
+    it('separates verified, absent, conflicting and expired observations without affecting legacy stock', async () => {
+      const dto = await stock();
+      const idempotency = randomUUID();
+      const absent = await receive(dto, tokenA, idempotency);
+      expect(absent.status).toBe(200);
+      expect(absent.body).toMatchObject({
+        actorId: uid.toString(),
+        organizationId: a.toString(),
+        result: 'blocked',
+        reasons: ['missing'],
+      });
+      expect((await receive(dto, tokenA, idempotency)).body).toEqual(absent.body);
+      expect((await receive({ ...dto, quantity: 3 }, tokenA, idempotency)).status).toBe(409);
+      const valid = await receive({ ...dto, label: declaration, document: declaration });
+      expect(valid.status).toBe(200);
+      expect(valid.body).toMatchObject({ result: 'verified', reasons: [] });
+      const conflicting = await receive({
+        ...dto,
+        label: declaration,
+        document: { ...declaration, lot: 'DIFFERENT' },
+      });
+      expect(conflicting.body).toMatchObject({ result: 'blocked', reasons: ['divergent'] });
+      const expiry = { ...declaration, expiry: '2020-02-29' };
+      const expired = await receive({ ...dto, label: expiry, document: expiry });
+      expect(expired.body).toMatchObject({ result: 'blocked', reasons: ['expired'] });
+      expect((await review(expired.body.id)).status).toBe(409);
+      expect((await receive({ ...dto, label: { expiry: '2099-02-29' } })).status).toBe(400);
+      expect((await receive({ ...dto, label: null })).status).toBe(400);
+      expect((await receive({ ...dto, actorId: uid.toString() })).status).toBe(400);
+      expect((await receive(dto, tokenB)).status).toBe(404);
+      expect(await model('StockBalance').countDocuments()).toBe(0);
+      expect(await model('StockReceipt').countDocuments()).toBe(0);
+      const legacy = await http()
+        .post('/api/stock-receipts')
+        .auth(tokenA, { type: 'bearer' })
+        .set('Idempotency-Key', randomUUID())
+        .send(dto);
+      expect(legacy.status).toBe(201);
+      expect(
+        (
+          await http()
+            .get(`/api/stock-balances?productId=${dto.productId}&locationId=${dto.locationId}`)
+            .auth(tokenA, { type: 'bearer' })
+        ).body.total,
+      ).toBe('2');
+      delete process.env.STOCK_TRACE_SYNTHETIC;
+      expect((await receive(dto)).status).toBe(404);
+    });
+
+    it('authorizes current roles, fans out only to owners of the receipt tenant, and preserves the original under races', async () => {
+      const dto = await stock();
+      const owner1 = await member(Role.ORGANIZATION_OWNER, [a, b]);
+      const owner2 = await member(Role.ORGANIZATION_OWNER);
+      await member(Role.ORGANIZATION_OWNER, [b]);
+      const operatorUser = await member(Role.INVENTORY_OPERATOR);
+      const response = await receive(dto, operatorUser.tokens[0]);
+      expect(response.status).toBe(200);
+      const id = response.body.id;
+      expect(response.body.actorId).toBe(operatorUser.id);
+      expect((await review(id, operatorUser.tokens[0])).status).toBe(403);
+      expect((await inspect(id, operatorUser.tokens[0])).status).toBe(403);
+      expect((await review(id, tokenB)).status).toBe(404);
+      const original = await operator().findOne({ _id: id });
+      const reviewKey = randomUUID();
+      const replies = await Promise.all([
+        review(id, tokenA, reviewKey),
+        review(id, tokenA, reviewKey, verified, 1),
+      ]);
+      expect(replies.map((res) => res.status)).toEqual([200, 200]);
+      expect(replies[0].body).toEqual(replies[1].body);
+      expect(replies[0].body).toMatchObject({
+        receiptId: id,
+        actorId: uid.toString(),
+        ...verified,
+      });
+      expect((await review(id)).status).toBe(409);
+      expect(await operator().findOne({ _id: id })).toEqual(original);
+      const manager = await inspect(id);
+      expect(manager.status).toBe(200);
+      expect(manager.body.notices.map((n) => n.recipientId).sort()).toEqual(
+        [owner1.id, owner2.id].sort(),
+      );
+      const own = await inspect(id, owner1.tokens[0]);
+      expect(own.body.notices.map((n) => n.recipientId)).toEqual([owner1.id]);
+      expect((await inspect(id, owner1.tokens[1])).status).toBe(404);
+      const formerlyAllowed = await receive(dto);
+      await model('OrganizationMembership').updateOne(
+        { userId: uid, organizationId: a },
+        { $set: { roles: [Role.INVENTORY_OPERATOR] } },
+      );
+      expect((await review(formerlyAllowed.body.id)).status).toBe(403);
+    });
+
+    it('leaves regularization and outbox absent on audit or intent write rejection, then recovers', async () => {
+      const dto = await stock();
+      const initial = await receive(dto);
+      expect(initial.status).toBe(200);
+      const id = initial.body.id,
+        key = randomUUID();
+      expect((await review(id)).status).toBe(409); // no active owners
+      await member(Role.ORGANIZATION_OWNER);
+      for (const [collection, validator] of [
+        ['security_audit_events', { $nor: [{ event: AuditEvent.STOCK_TRACE, result: 'allowed' }] }],
+        [TRACE_COLLECTION, { kind: { $ne: 'notice' } }],
+      ] as const) {
+        await db.db.command({ collMod: collection, validator, validationLevel: 'strict' });
+        try {
+          expect((await review(id, tokenA, key)).status).toBe(503);
+          expect(await operator().countDocuments()).toBe(1);
+          expect((await inspect(id)).body.regularization).toBeNull();
+        } finally {
+          await db.db.command({ collMod: collection, validator: {}, validationLevel: 'strict' });
+        }
+      }
+      expect((await review(id, tokenA, key)).status).toBe(200);
+      expect(await operator().countDocuments({ kind: 'notice' })).toBe(1);
+      expect(await operator().countDocuments({ kind: 'regularization' })).toBe(1);
+    });
+
+    it('persists failed attempts and one simulated acceptance, while stale owners receive no acceptance', async () => {
+      const dto = await stock();
+      const owner1 = await member(Role.ORGANIZATION_OWNER),
+        owner2 = await member(Role.ORGANIZATION_OWNER);
+      const id = (await receive(dto)).body.id;
+      expect((await review(id)).status).toBe(200);
+      const context = await inspect(id);
+      const notice = context.body.notices.find((n) => n.recipientId === owner1.id).id;
+      const stale = context.body.notices.find((n) => n.recipientId === owner2.id).id;
+      const retryKey = randomUUID();
+      expect((await notify(notice, 'failure', retryKey)).body).toEqual({ result: 'failed' });
+      expect((await notify(notice, 'failure', retryKey)).body).toEqual({ result: 'failed' });
+      expect((await notify(notice, 'acceptance', retryKey)).status).toBe(409);
+      expect(
+        (await send(`/notices/${notice}/simulate`, { result: 'acceptance' }, tokenB)).status,
+      ).toBe(404);
+      expect(
+        (await send(`/notices/${notice}/simulate`, { result: 'acceptance' }, owner2.tokens[0]))
+          .status,
+      ).toBe(404);
+      const outcomes = await Promise.all([
+        notify(notice, 'acceptance'),
+        notify(notice, 'acceptance', randomUUID(), 1),
+      ]);
+      expect(outcomes.map((r) => r.status).sort()).toEqual([200, 409]);
+      await model('OrganizationMembership').updateOne(
+        { organizationId: a, userId: owner2.id },
+        { $set: { status: 'revoked' } },
+      );
+      expect((await inspect(id, owner2.tokens[0])).status).toBe(403);
+      expect((await notify(stale, 'acceptance')).body).toEqual({ result: 'ineligible' });
+      const attempts = (await inspect(id)).body.notices.find((n) => n.id === notice).attempts;
+      expect(attempts.map((attempt) => attempt.result)).toEqual(['failed', 'accepted_simulated']);
+      expect(await operator().countDocuments({ kind: 'attempt' })).toBe(3);
+      expect(await operator().countDocuments({ kind: 'regularization' })).toBe(1);
+    });
   });
 
   describe('synthetic stock receipts', () => {
