@@ -7,6 +7,7 @@ export enum AuditEvent {
   PRODUCT = 'product_operation',
   STOCK_LOCATION = 'stock_location_operation',
   STOCK_RECEIPT = 'stock_receipt_operation',
+  STOCK_RECEIPT_INVESTIGATION = 'stock_receipt_investigation',
   STOCK_TRACE = 'synthetic_stock_trace_operation',
   SESSION_ADMISSION = 'session_admission',
   REPLACEMENT_START = 'session_replacement_start',

@@ -504,6 +504,162 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       };
     };
 
+    const investigate = (body: object, token = tokenA) =>
+      http()
+        .post('/api/stock-receipt-investigations/resolve')
+        .auth(token, { type: 'bearer' })
+        .send(body);
+    const investigator = async () => {
+      const person = await model('User').create({
+        name: 'Investigator',
+        email: 'investigator@example.test',
+        password: await bcrypt.hash(password, 4),
+        status: 'active',
+        roles: ['CUSTOMER'],
+      });
+      await model('OrganizationMembership').create({
+        userId: person._id,
+        organizationId: a,
+        status: 'active',
+        roles: ['MANAGER'],
+      });
+      const access = await http()
+        .post('/api/auth/login')
+        .send({ email: person.email, password, organizationId: a.toString() });
+      expect(access.status).toBe(201);
+      return { person, token: access.body.access_token as string };
+    };
+
+    it('investigates only one scoped receipt after loss of the original role, disclosing only the audited minimum', async () => {
+      const dto = await prepare(),
+        key = randomUUID();
+      const request = { caseId: randomUUID(), originalActorId: uid.toString(), intentId: key };
+      const { person, token } = await investigator();
+      const missing = await investigate(request, token);
+      expect(missing.status).toBe(200);
+      expect(missing.body).toEqual({ status: 'not_confirmed_now' });
+      const received = await receive({ ...dto, reference: 'PRIVATE-REF-817' }, key);
+      expect(received.status).toBe(201);
+      await model('OrganizationMembership').deleteOne(scope());
+      const deniedOriginal = await intent(key);
+      expect([401, 403]).toContain(deniedOriginal.status);
+      const resolved = await investigate(request, token);
+      expect(resolved.status).toBe(200);
+      expect(resolved.headers['cache-control']).toBe('no-store');
+      const { reference, ...receipt } = received.body;
+      expect(reference).toBe('PRIVATE-REF-817');
+      expect(resolved.body).toEqual({ status: 'confirmed', receipt });
+      expect((await intent(key, token)).status).toBe(404);
+      expect((await investigate(request, tokenB)).body).toEqual(missing.body);
+      expect((await investigate({ ...request, originalActorId: person.id }, token)).body).toEqual(
+        missing.body,
+      );
+      await model('OrganizationMembership').updateOne(
+        { userId: person._id, organizationId: a },
+        { $set: { roles: ['ORGANIZATION_OWNER'] } },
+      );
+      expect((await investigate(request, token)).body).toEqual(resolved.body);
+      const evidence = await model('SecurityAuditRecord')
+        .find({
+          event: AuditEvent.STOCK_RECEIPT_INVESTIGATION,
+          requestId: resolved.headers['x-request-id'],
+        })
+        .lean();
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]).toMatchObject({
+        actorUserId: person._id,
+        organizationId: a,
+        result: 'allowed',
+        targetId: expect.stringMatching(/^[a-f0-9]{24}$/),
+      });
+      const journal = JSON.stringify(evidence);
+      for (const excluded of [
+        request.caseId,
+        key,
+        uid.toString(),
+        received.body.id,
+        'PRIVATE-REF-817',
+      ])
+        expect(journal).not.toContain(excluded);
+      for (const role of ['INVENTORY_OPERATOR', 'CUSTOMER', 'SYSTEM_ADMIN']) {
+        await model('OrganizationMembership').updateOne(
+          { userId: person._id, organizationId: a },
+          { $set: { roles: [role] } },
+        );
+        expect((await investigate(request, token)).status).toBe(403);
+      }
+      await model('OrganizationMembership').updateOne(
+        { userId: person._id, organizationId: a },
+        { $set: { roles: ['MANAGER'] } },
+      );
+      expect((await http().post('/api/auth/logout').auth(token, { type: 'bearer' })).status).toBe(
+        200,
+      );
+      expect((await investigate(request, token)).status).toBe(401);
+      expect(await model('StockReceipt').countDocuments()).toBe(1);
+      expect(await model('StockBalance').findOne({ organizationId: a }).lean()).toMatchObject({
+        quantity: 2,
+      });
+      expect(await model('SecurityAuditRecord').countDocuments(completion)).toBe(1);
+    });
+
+    it('rejects broad/invalid investigation and fails closed on audit or lookup failure', async () => {
+      const dto = await prepare(),
+        key = randomUUID(),
+        { token } = await investigator();
+      const request = { caseId: randomUUID(), originalActorId: uid.toString(), intentId: key };
+      const received = await receive(dto, key);
+      expect(received.status).toBe(201);
+      for (const raw of [
+        {},
+        { ...request, caseId: '' },
+        { ...request, intentId: ['bad'] },
+        { ...request, originalActorId: 'invalid' },
+        { ...request, organizationId: b.toString() },
+        { ...request, limit: 1 },
+        { ...request, originalActorId: { id: uid.toString() } },
+      ])
+        expect((await investigate(raw, token)).status).toBe(400);
+      const investigation = { event: AuditEvent.STOCK_RECEIPT_INVESTIGATION, result: 'allowed' };
+      await db.db.command({
+        collMod: 'security_audit_events',
+        validator: { $nor: [investigation] },
+        validationLevel: 'strict',
+      });
+      try {
+        for (const payload of [request, { ...request, intentId: randomUUID() }]) {
+          const failed = await investigate(payload, token);
+          expect(failed.status).toBe(503);
+          expect(failed.body).not.toHaveProperty('receipt');
+          expect(JSON.stringify(failed.body)).not.toContain(received.body.id);
+        }
+      } finally {
+        await db.db.command({
+          collMod: 'security_audit_events',
+          validator: {},
+          validationLevel: 'strict',
+        });
+      }
+      const fault = jest
+        .spyOn(model('StockReceipt').collection, 'findOne')
+        .mockRejectedValueOnce(new Error('Synthetic Mongo lookup unavailable'));
+      try {
+        const failed = await investigate(request, token);
+        expect(failed.status).toBe(503);
+        expect(failed.body).not.toHaveProperty('receipt');
+        expect(failed.body).not.toHaveProperty('status', 'not_confirmed_now');
+      } finally {
+        fault.mockRestore();
+      }
+      expect((await investigate(request, token)).body).toMatchObject({
+        status: 'confirmed',
+        receipt: { id: received.body.id },
+      });
+      expect(await model('StockReceipt').countDocuments()).toBe(1);
+      expect(await model('StockBalance').countDocuments()).toBe(1);
+      expect(await model('SecurityAuditRecord').countDocuments(completion)).toBe(1);
+    });
+
     it('receives closed and bulk SKUs separately, returns zero and computes a total beyond the page', async () => {
       const closed = await prepare(),
         bulk = await prepare(tokenA, true, '-G');

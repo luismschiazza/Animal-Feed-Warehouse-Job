@@ -69,6 +69,12 @@ export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
     roles: [Role.ORGANIZATION_OWNER, Role.MANAGER, Role.INVENTORY_OPERATOR],
     condition: scopedResource,
   })),
+  {
+    resource: PolicyResource.STOCK_RECEIPT_INVESTIGATION,
+    action: PolicyAction.LIST,
+    roles: [Role.ORGANIZATION_OWNER, Role.MANAGER],
+    condition: scopedResource,
+  },
   ...[PolicyAction.CREATE, PolicyAction.LIST].map((action) => ({
     resource: PolicyResource.STOCK_TRACE_REVIEW,
     action,

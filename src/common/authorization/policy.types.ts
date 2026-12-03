@@ -16,6 +16,7 @@ export enum PolicyResource {
   PRODUCT = 'product',
   STOCK_LOCATION = 'stock-location',
   STOCK_RECEIPT = 'stock-receipt',
+  STOCK_RECEIPT_INVESTIGATION = 'stock-receipt-investigation',
   STOCK_BALANCE = 'stock-balance',
   STOCK_TRACE_RECEIPT = 'stock-trace-receipt',
   STOCK_TRACE_REVIEW = 'stock-trace-review',
