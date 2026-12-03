@@ -16,7 +16,7 @@ const proposed = Date.parse(proposal.proposedAt), expires = Date.parse(proposal.
 function fixture(at = now) {
   const official = read(path.join(dir, 'official.json')); official.observedAt = new Date(at).toISOString();
   return { production: read(path.join(dir, 'production.json')), full: read(path.join(dir, 'full.json')),
-    exits: { production: 0, full: 1 }, lock: read(path.join(__dirname, '../../package-lock.json')), official };
+    exits: { production: 0, full: 1 }, lock: read(path.join(dir, 'reviewed-lock.json')), official };
 }
 function approved() {
   return { ...structuredClone(definition), status: 'APPROVED_TEMPORARY_BY_OWNER',
@@ -72,6 +72,12 @@ test('withdrawn+real00 simulation after both deadlines needs no S1/S2 approval',
     assert.deepEqual(withCandidate(candidate, () => evaluate(cleanWithdrawn(at), at)), {
       outcome: 'clean-after-official-withdrawal', productionFindings: 0, fullFindings: 0,
       rawExitCodes: { production: 0, full: 0 }, localExceptionApplied: false });
+  }
+});
+test('neither a simulated approved S2 window nor expiry admits findings on the reviewed clean lock', () => {
+  for (const at of [now, expires + 1]) {
+    const f = fixture(at); f.lock = read(path.join(__dirname, '../../package-lock.json'));
+    assert.throws(() => withCandidate(approved(), () => evaluate(f, at)), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
   }
 });
 test('late approval reduces remaining time; never resets deadline', () => {

@@ -10,6 +10,8 @@ const baseline = require('./audit-discrepancy-baseline.json'); // S1 archived un
 const candidate = require('./audit-discrepancy-s2-proposal.json'); // PENDING, never activated by audit input.
 const { selectProfile } = require('./audit-discrepancy-profiles.cjs');
 const { check, digest, sha, URLS } = require('./audit-official-sources.cjs');
+// Canonical SHA-256 of the exact #43 lock. Not eligible for either historical disposition.
+const REVIEWED_CLEAN_LOCK = '3c26fb599792069b0ca33120154047d8997b342b3e72c82ac02275e9081118d9';
 
 function payload() {
   const root = path.resolve(__dirname, '../..');
@@ -22,7 +24,9 @@ function evaluate(input, now = Date.now()) {
   const { official, production, full, exits, lock } = input;
   // Reuse exactly the strict report/graph/chain validator, with six literal versions, not eight+six.
   const result = scope({ production, full, exits, lock });
-  check(digest(lock) === baseline.lock, 'unreviewed-lock');
+  const lockDigest = digest(lock);
+  check(lockDigest === baseline.lock
+    || (result.outcome === 'clean' && lockDigest === REVIEWED_CLEAN_LOCK), 'unreviewed-lock');
   check(digest(payload()) === digest(baseline.payload), 'changed-deepmerge-payload');
   const age = now - Date.parse(official?.observedAt);
   check(Number.isFinite(age) && age >= -60000 && age <= 3600000, 'official-evidence-stale-or-future');
