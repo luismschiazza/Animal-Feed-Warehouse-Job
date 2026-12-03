@@ -16,8 +16,10 @@ import { ScopedResourcesService } from '@/common/authorization/scoped-resources.
 import {
   MAX_LOCAL_BALANCE,
   ReceiveStockDto,
+  ResolveReceiptInvestigationDto,
   StockBalanceQueryDto,
   canonicalReceipt,
+  caseAuditId,
   intentKey,
   validated,
 } from './stock-receipt.dto';
@@ -88,7 +90,9 @@ export class StockReceiptsService {
     } catch (error) {
       const outcome = error instanceof HttpException ? error : unavailable();
       await this.audit.record(
-        AuditEvent.STOCK_RECEIPT,
+        resource === PolicyResource.STOCK_RECEIPT_INVESTIGATION
+          ? AuditEvent.STOCK_RECEIPT_INVESTIGATION
+          : AuditEvent.STOCK_RECEIPT,
         this.audit.result(outcome),
         'service',
         actor,
@@ -248,6 +252,53 @@ export class StockReceiptsService {
       const row = await this.confirmed(this.intent(actor, intentKey(key)));
       if (!row) throw notFound();
       return view(row);
+    });
+  }
+
+  investigate(raw: ResolveReceiptInvestigationDto, subject: PolicySubject) {
+    const resource = PolicyResource.STOCK_RECEIPT_INVESTIGATION;
+    const event = AuditEvent.STOCK_RECEIPT_INVESTIGATION;
+    return this.execute(resource, list, subject, async (actor) => {
+      const { caseId, originalActorId, intentId } = validated(ResolveReceiptInvestigationDto, raw, [
+        'caseId',
+        'originalActorId',
+        'intentId',
+      ]);
+      const policy = {
+        resource,
+        action: list,
+        targetId: caseAuditId(actor.organizationId, caseId),
+      };
+      const row = await this.receipts
+        .findOne({
+          organizationId: oid(actor.organizationId),
+          actorId: oid(originalActorId),
+          keyHash: intentKey(intentId),
+        })
+        .collation({ locale: 'simple' })
+        .read('primary')
+        .readConcern('majority')
+        .maxTimeMS(3000)
+        .select('_id productId locationId quantity unit recordedAt')
+        .lean()
+        .exec()
+        .catch(async () => {
+          await this.audit.record(event, 'error', 'service', actor, policy);
+          throw unavailable();
+        });
+      await this.audit.record(event, 'allowed', 'service', actor, policy);
+      if (!row) return { status: 'not_confirmed_now' };
+      return {
+        status: 'confirmed',
+        receipt: {
+          id: row._id.toString(),
+          productId: row.productId.toString(),
+          locationId: row.locationId.toString(),
+          quantity: row.quantity,
+          unit: row.unit,
+          recordedAt: row.recordedAt,
+        },
+      };
     });
   }
 

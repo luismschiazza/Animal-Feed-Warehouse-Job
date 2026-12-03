@@ -4,6 +4,7 @@ import {
   Get,
   Header,
   Headers,
+  HttpCode,
   Module,
   Post,
   Query,
@@ -17,7 +18,11 @@ import { Response } from 'express';
 import { RequirePolicies } from '@/common/authorization/policy.decorators';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
 import { StockLocationsModule } from '@/features/stock-locations/stock-locations.module';
-import { ReceiveStockDto, StockBalanceQueryDto } from './stock-receipt.dto';
+import {
+  ReceiveStockDto,
+  ResolveReceiptInvestigationDto,
+  StockBalanceQueryDto,
+} from './stock-receipt.dto';
 import {
   BALANCE_MODEL,
   RECEIPT_MODEL,
@@ -57,6 +62,20 @@ export class StockReceiptsController {
   @RequirePolicies({ resource: PolicyResource.STOCK_RECEIPT, action: PolicyAction.LIST })
   findIntent(@Request() req: { user: PolicySubject }, @Headers('idempotency-key') key: unknown) {
     return this.stock.findIntent(key, req.user);
+  }
+
+  @Post('stock-receipt-investigations/resolve')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePolicies({
+    resource: PolicyResource.STOCK_RECEIPT_INVESTIGATION,
+    action: PolicyAction.LIST,
+  })
+  investigate(
+    @Request() req: { user: PolicySubject },
+    @Body() dto: ResolveReceiptInvestigationDto,
+  ) {
+    return this.stock.investigate(dto, req.user);
   }
 
   @Get('stock-balances')
