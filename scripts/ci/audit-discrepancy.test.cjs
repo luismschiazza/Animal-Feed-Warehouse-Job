@@ -14,7 +14,7 @@ const now = Date.parse(baseline.reviewedAt) + 1000;
 const expiresAt = Date.parse(baseline.expiresAt);
 const afterExpiry = expiresAt + 1;
 function fixture() { return { production: read(path.join(dir, 'production.json')), full: read(path.join(dir, 'full.json')),
-  exits: { production: 0, full: 1 }, lock: read(path.join(__dirname, '../../package-lock.json')),
+  exits: { production: 0, full: 1 }, lock: read(path.join(dir, 'reviewed-lock.json')),
   official: read(path.join(dir, 'official.json')) }; }
 function refresh(f, key) { f.official.receipts[key].sha256 = digest(f.official[key]); }
 function clean(f) { f.full = structuredClone(f.production); f.exits.full = 0; }
@@ -129,6 +129,32 @@ for (const [name, mutate] of Object.entries(expiredCleanCases)) test(`expired cl
   const f = withdrawnClean(afterExpiry); mutate(f);
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED/);
 });
+const reviewedCheckout = f => ({ ...f, lock: read(path.join(__dirname, '../../package-lock.json')) });
+for (const [name, mutate] of Object.entries(expiredCleanCases)) test(`reviewed clean lock still rejects ${name}`, () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry)); mutate(f);
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED/);
+});
+test('reviewed clean lock rejects semantic changes outside package records', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry)); f.lock.requires = !f.lock.requires;
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+});
+test('reviewed clean lock cannot treat an active advisory as a clean withdrawal', () => {
+  const f = reviewedCheckout(observed(fixture(), afterExpiry)); clean(f);
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: active-ghsa-missing-from-feed/);
+});
+test('CLI accepts the reviewed lock only with clean 0/0 and official withdrawal, without a disposition', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  withCli(f, afterExpiry, invoke => {
+    const result = invoke(); assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { outcome: 'clean-after-official-withdrawal', productionFindings: 0,
+      fullFindings: 0, rawExitCodes: { production: 0, full: 0 }, localExceptionApplied: false });
+  });
+  delete f.official.receipts.nvd;
+  withCli(f, afterExpiry, invoke => {
+    const result = invoke(); assert.equal(result.status, 1); assert.equal(result.stdout, '');
+    assert.match(result.stderr, /AUDIT_POLICY_REJECTED: invalid-official-receipt/);
+  });
+});
 test('expired clean path retains the installed payload fingerprint check', () => {
   const f = withdrawnClean(afterExpiry), original = fs.readFileSync;
   const entry = path.resolve(__dirname, '../../node_modules/deepmerge/dist/cjs.js');
@@ -136,11 +162,16 @@ test('expired clean path retains the installed payload fingerprint check', () =>
     fs.readFileSync = function(file, ...args) { const bytes = original.call(this, file, ...args);
       return file === entry ? Buffer.concat([bytes, Buffer.from('tampered')]) : bytes; };
     assert.throws(() => evaluate(f, afterExpiry), /changed-deepmerge-payload/);
+    assert.throws(() => evaluate(reviewedCheckout(f), afterExpiry), /changed-deepmerge-payload/);
   } finally { fs.readFileSync = original; }
 });
 deny('unknown changed npm source ID', f => { f.full.vulnerabilities.deepmerge.via[0].source++; });
 deny('changed fixAvailable metadata', f => { f.full.vulnerabilities.jest.fixAvailable = false; });
 deny('unreviewed lock metadata', f => { f.lock.packages['node_modules/deepmerge'].integrity += 'x'; });
+test('a new checkout lock cannot use the historical six-finding disposition', () => {
+  const f = fixture(); f.lock = read(path.join(__dirname, '../../package-lock.json'));
+  assert.throws(() => evaluate(f, now), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+});
 deny('runtime semver drift', f => { f.lock.packages['node_modules/semver'].version = '7.8.6'; });
 deny('new production edge despite false dev flag and clean production audit', f => { f.lock.packages[''].dependencies.deepmerge = '4.3.1'; });
 
