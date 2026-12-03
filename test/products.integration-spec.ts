@@ -397,6 +397,35 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       expect(await operator().countDocuments({ kind: 'regularization' })).toBe(1);
     });
 
+    it('rechecks manager authority at transaction entry after a previously authorized request', async () => {
+      const owner = await member(Role.ORGANIZATION_OWNER);
+      const receipt = await receive(await stock());
+      expect(receipt.status).toBe(200);
+      const resources = apps[0].get(ScopedResourcesService);
+      const realAuthorize = resources.authorize.bind(resources);
+      const revoke = jest
+        .spyOn(resources, 'authorize')
+        .mockImplementationOnce(realAuthorize) // HTTP guard
+        .mockImplementationOnce(async (...args) => {
+          const authorized = await realAuthorize(...args);
+          await model('OrganizationMembership').updateOne(
+            { organizationId: a, userId: uid },
+            { $set: { roles: [Role.INVENTORY_OPERATOR] } },
+          );
+          return authorized;
+        });
+      try {
+        expect((await review(receipt.body.id)).status).toBe(403);
+        expect(revoke).toHaveBeenCalledTimes(3);
+      } finally {
+        revoke.mockRestore();
+      }
+      const read = await inspect(receipt.body.id, owner.tokens[0]);
+      expect(read.status).toBe(200);
+      expect(read.body.regularization).toBeNull();
+      expect(read.body.notices).toEqual([]);
+    });
+
     it('persists failed attempts and one simulated acceptance, while stale owners receive no acceptance', async () => {
       const dto = await stock();
       const owner1 = await member(Role.ORGANIZATION_OWNER),
