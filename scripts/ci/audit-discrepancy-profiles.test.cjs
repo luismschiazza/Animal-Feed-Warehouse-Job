@@ -74,6 +74,12 @@ test('withdrawn+real00 simulation after both deadlines needs no S1/S2 approval',
       rawExitCodes: { production: 0, full: 0 }, localExceptionApplied: false });
   }
 });
+test('neither a simulated approved S2 window nor expiry admits findings on the reviewed clean lock', () => {
+  for (const at of [now, expires + 1]) {
+    const f = fixture(at); f.lock = read(path.join(__dirname, '../../package-lock.json'));
+    assert.throws(() => withCandidate(approved(), () => evaluate(f, at)), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+  }
+});
 test('late approval reduces remaining time; never resets deadline', () => {
   const candidate = approved(); candidate.approval.approvedAt = new Date(expires - 1).toISOString();
   assert.equal(withCandidate(candidate, () => evaluate(fixture(expires), expires)).reviewExpiresAt, proposal.expiresAt);

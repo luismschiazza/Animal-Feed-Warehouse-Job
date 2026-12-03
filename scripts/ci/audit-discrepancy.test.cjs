@@ -129,6 +129,32 @@ for (const [name, mutate] of Object.entries(expiredCleanCases)) test(`expired cl
   const f = withdrawnClean(afterExpiry); mutate(f);
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED/);
 });
+const reviewedCheckout = f => ({ ...f, lock: read(path.join(__dirname, '../../package-lock.json')) });
+for (const [name, mutate] of Object.entries(expiredCleanCases)) test(`reviewed clean lock still rejects ${name}`, () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry)); mutate(f);
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED/);
+});
+test('reviewed clean lock rejects semantic changes outside package records', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry)); f.lock.requires = !f.lock.requires;
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+});
+test('reviewed clean lock cannot treat an active advisory as a clean withdrawal', () => {
+  const f = reviewedCheckout(observed(fixture(), afterExpiry)); clean(f);
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: active-ghsa-missing-from-feed/);
+});
+test('CLI accepts the reviewed lock only with clean 0/0 and official withdrawal, without a disposition', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  withCli(f, afterExpiry, invoke => {
+    const result = invoke(); assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { outcome: 'clean-after-official-withdrawal', productionFindings: 0,
+      fullFindings: 0, rawExitCodes: { production: 0, full: 0 }, localExceptionApplied: false });
+  });
+  delete f.official.receipts.nvd;
+  withCli(f, afterExpiry, invoke => {
+    const result = invoke(); assert.equal(result.status, 1); assert.equal(result.stdout, '');
+    assert.match(result.stderr, /AUDIT_POLICY_REJECTED: invalid-official-receipt/);
+  });
+});
 test('expired clean path retains the installed payload fingerprint check', () => {
   const f = withdrawnClean(afterExpiry), original = fs.readFileSync;
   const entry = path.resolve(__dirname, '../../node_modules/deepmerge/dist/cjs.js');
@@ -136,6 +162,7 @@ test('expired clean path retains the installed payload fingerprint check', () =>
     fs.readFileSync = function(file, ...args) { const bytes = original.call(this, file, ...args);
       return file === entry ? Buffer.concat([bytes, Buffer.from('tampered')]) : bytes; };
     assert.throws(() => evaluate(f, afterExpiry), /changed-deepmerge-payload/);
+    assert.throws(() => evaluate(reviewedCheckout(f), afterExpiry), /changed-deepmerge-payload/);
   } finally { fs.readFileSync = original; }
 });
 deny('unknown changed npm source ID', f => { f.full.vulnerabilities.deepmerge.via[0].source++; });
