@@ -18,6 +18,8 @@ export enum PolicyResource {
   STOCK_RECEIPT = 'stock-receipt',
   STOCK_RECEIPT_INVESTIGATION = 'stock-receipt-investigation',
   STOCK_BALANCE = 'stock-balance',
+  STOCK_TRACE_RECEIPT = 'stock-trace-receipt',
+  STOCK_TRACE_REVIEW = 'stock-trace-review',
   USER = 'user',
   AUDIT_EVENT = 'audit_event',
   OWN_AUDIT_EVENT = 'own_audit_event',

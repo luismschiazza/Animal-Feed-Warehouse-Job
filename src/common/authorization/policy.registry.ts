@@ -61,6 +61,7 @@ export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
   })),
   ...[
     { resource: PolicyResource.STOCK_RECEIPT, action: PolicyAction.CREATE },
+    { resource: PolicyResource.STOCK_TRACE_RECEIPT, action: PolicyAction.CREATE },
     { resource: PolicyResource.STOCK_RECEIPT, action: PolicyAction.LIST },
     { resource: PolicyResource.STOCK_BALANCE, action: PolicyAction.LIST },
   ].map((policy) => ({
@@ -74,6 +75,12 @@ export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
     roles: [Role.ORGANIZATION_OWNER, Role.MANAGER],
     condition: scopedResource,
   },
+  ...[PolicyAction.CREATE, PolicyAction.LIST].map((action) => ({
+    resource: PolicyResource.STOCK_TRACE_REVIEW,
+    action,
+    roles: [Role.ORGANIZATION_OWNER, Role.MANAGER],
+    condition: scopedResource,
+  })),
   ...[PolicyAction.READ, PolicyAction.UPDATE].map((action) => ({
     resource: PolicyResource.SESSION_LIMIT_CONFIGURATION,
     action,
