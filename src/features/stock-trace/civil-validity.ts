@@ -1,3 +1,5 @@
+/// <reference lib="es2022.intl" />
+
 const civil = /^(\d{4})-(\d{2})-(\d{2})$/;
 const zones = new Set(['UTC', ...Intl.supportedValuesOf('timeZone')]);
 export const traceNow = () => new Date();

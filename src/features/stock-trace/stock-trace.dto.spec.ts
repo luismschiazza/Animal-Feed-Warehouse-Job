@@ -29,6 +29,14 @@ describe('synthetic trace civil expiry', () => {
     expect(traceDecision(dto, localCivilDay(before, 'UTC')).reasons).toEqual(['expired']);
   });
 
+  it('uses the zone calendar across the 23-hour day at a DST transition', () => {
+    const zone = 'America/New_York';
+    const before = new Date('2028-03-13T03:59:59.999Z');
+    const after = new Date('2028-03-13T04:00:00.000Z');
+    expect(localCivilDay(before, zone)).toBe('2028-03-12');
+    expect(localCivilDay(after, zone)).toBe('2028-03-13');
+  });
+
   it('fails closed on missing or unsupported zone, unreadable instant or invalid date', () => {
     const dto = { ...scope, label: declaration, document: declaration };
     for (const zone of [undefined, null, '', '+03:00', 'UTC ', 'Mars/Olympus']) {

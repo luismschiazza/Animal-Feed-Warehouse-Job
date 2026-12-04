@@ -385,7 +385,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
         });
         const initial = await inspect(checked.body.id);
         expect(initial.body.currentExpiry).toBe('within_label_date');
-        // Use a copy without a basis to represent a verified pre-migration event.
+        // In this fixture only, remove the basis to represent a verified pre-migration event.
         await operator().updateOne({ _id: checked.body.id }, { $unset: { expiryBasis: '' } });
         expect((await inspect(checked.body.id)).body.currentExpiry).toBe('undetermined');
         await operator().updateOne(

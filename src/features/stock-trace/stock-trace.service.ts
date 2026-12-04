@@ -346,6 +346,11 @@ export class StockTraceService {
         !basis ||
         parent.result !== 'blocked' ||
         parent.reasons.includes('expired') ||
+        (parent.expiryBasis &&
+          (parent.expiryBasis.version !== 1 ||
+            parent.expiryBasis.timeZone !== basis.timeZone ||
+            !isCivilDate(parent.expiryBasis.day) ||
+            basis.day < parent.expiryBasis.day)) ||
         currentCivilExpiry(expiry, basis.day) !== 'within_label_date' ||
         [parent.label.expiry, parent.document.expiry].some(
           (v) => v !== null && currentCivilExpiry(v, basis.day) !== 'within_label_date',
