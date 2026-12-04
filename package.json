@@ -69,7 +69,7 @@
     "handlebars": "^4.7.10",
     "inline-css": "^4.0.3",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.24.7",
+    "mongoose": "8.24.10",
     "nest-commander": "^3.20.1",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
