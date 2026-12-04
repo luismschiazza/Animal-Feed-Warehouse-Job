@@ -14,6 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { MAX_RECEIPT } from '../stock-receipts/stock-receipt.dto';
+import { isCivilDate } from './civil-validity';
 
 const lot = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
 const date = /^\d{4}-\d{2}-\d{2}$/;
@@ -71,24 +72,21 @@ export class SimulateNoticeDto {
   result: 'failure' | 'acceptance';
 }
 
+export class ConfigureExpiryZoneDto {
+  @IsString()
+  @Length(1, 100)
+  timeZone: string;
+}
+
 export function civilExpiry(value?: string) {
   if (value === undefined) return null;
-  const parsed = new Date(`${value}T00:00:00.000Z`);
-  if (
-    !date.test(value) ||
-    value.startsWith('0000-') ||
-    !Number.isFinite(parsed.getTime()) ||
-    parsed.toISOString().slice(0, 10) !== value
-  ) {
-    throw new BadRequestException('Invalid civil expiry');
-  }
+  if (!isCivilDate(value)) throw new BadRequestException('Invalid civil expiry');
   return value;
 }
 
-export function traceDecision(dto: TraceReceiptDto, now: Date) {
+export function traceDecision(dto: TraceReceiptDto, today: string | null) {
   const label = { lot: dto.label?.lot ?? null, expiry: civilExpiry(dto.label?.expiry) };
   const document = { lot: dto.document?.lot ?? null, expiry: civilExpiry(dto.document?.expiry) };
-  const today = now.toISOString().slice(0, 10);
   const reasons: string[] = [];
   if (!label.lot || !document.lot || !label.expiry || !document.expiry) reasons.push('missing');
   if (
@@ -97,6 +95,7 @@ export function traceDecision(dto: TraceReceiptDto, now: Date) {
   ) {
     reasons.push('divergent');
   }
-  if ([label.expiry, document.expiry].some((v) => v && v < today)) reasons.push('expired');
+  if (!isCivilDate(today)) reasons.push('expiry_unavailable');
+  else if ([label.expiry, document.expiry].some((v) => v && v < today)) reasons.push('expired');
   return { label, document, reasons };
 }

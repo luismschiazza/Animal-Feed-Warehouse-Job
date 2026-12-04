@@ -81,6 +81,12 @@ export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
     roles: [Role.ORGANIZATION_OWNER, Role.MANAGER],
     condition: scopedResource,
   })),
+  {
+    resource: PolicyResource.STOCK_TRACE_EXPIRY_ZONE,
+    action: PolicyAction.CREATE,
+    roles: [Role.ORGANIZATION_OWNER],
+    condition: scopedResource,
+  },
   ...[PolicyAction.READ, PolicyAction.UPDATE].map((action) => ({
     resource: PolicyResource.SESSION_LIMIT_CONFIGURATION,
     action,

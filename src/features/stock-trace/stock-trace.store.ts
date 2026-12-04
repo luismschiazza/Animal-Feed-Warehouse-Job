@@ -3,7 +3,10 @@ import { Connection, Types } from 'mongoose';
 export const TRACE_COLLECTION = 'synthetic_stock_trace';
 type Observation = { lot: string | null; expiry: string | null };
 type Stamp = { _id: string; organizationId: Types.ObjectId; actorId: Types.ObjectId; at: Date };
+export type ExpiryBasis = { version: 1; timeZone: string; day: string };
+export type ExpiryZone = Stamp & { kind: 'expiry-zone'; version: 1; timeZone: string };
 type Movement = Stamp & {
+  expiryBasis?: ExpiryBasis;
   productId: Types.ObjectId;
   locationId: Types.ObjectId;
   quantity: number;
@@ -46,7 +49,7 @@ export type NoticeAttempt = Stamp & {
   fingerprint: string;
   result: Exclude<NoticeState, 'pending'>;
 };
-export type TraceEntry = TraceReceipt | Regularization | Notice | NoticeAttempt;
+export type TraceEntry = TraceReceipt | Regularization | Notice | NoticeAttempt | ExpiryZone;
 
 export const traceCollection = (conn: Connection) =>
   conn.db.collection<TraceEntry>(TRACE_COLLECTION);

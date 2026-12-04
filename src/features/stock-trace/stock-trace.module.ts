@@ -15,12 +15,20 @@ import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorizat
 import { StockTraceService } from './stock-trace.service';
 
 const { CREATE, LIST } = PolicyAction;
-const { STOCK_TRACE_RECEIPT, STOCK_TRACE_REVIEW } = PolicyResource;
+const { STOCK_TRACE_RECEIPT, STOCK_TRACE_REVIEW, STOCK_TRACE_EXPIRY_ZONE } = PolicyResource;
 type Context = { user: PolicySubject };
 
 @Controller('stock-trace')
 export class StockTraceController {
   constructor(private readonly trace: StockTraceService) {}
+
+  @Post('expiry-zone')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePolicies({ resource: STOCK_TRACE_EXPIRY_ZONE, action: CREATE })
+  configureExpiryZone(@Request() req: Context, @Body() body: unknown) {
+    return this.trace.configureExpiryZone(req.user, body);
+  }
 
   @Post('receipts')
   @HttpCode(200)
