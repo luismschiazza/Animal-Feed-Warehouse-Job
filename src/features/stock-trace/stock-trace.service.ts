@@ -15,6 +15,14 @@ import { ScopedResourcesService } from '@/common/authorization/scoped-resources.
 import { Role } from '@/common/enums/role.enum';
 import { digest, intentKey, validated } from '../stock-receipts/stock-receipt.dto';
 import {
+  currentCivilExpiry,
+  isCivilDate,
+  isOperationalZone,
+  localCivilDay,
+  traceNow,
+} from './civil-validity';
+import {
+  ConfigureExpiryZoneDto,
   RegularizeReceiptDto,
   SimulateNoticeDto,
   TraceReceiptDto,
@@ -22,6 +30,8 @@ import {
   traceDecision,
 } from './stock-trace.dto';
 import {
+  ExpiryBasis,
+  ExpiryZone,
   Notice,
   NoticeAttempt,
   Regularization,
@@ -43,7 +53,11 @@ const validId = (id: string) => {
 const MAX_OWNERS = 50;
 const MAX_ATTEMPTS = 3;
 const { CREATE, LIST } = PolicyAction;
-const { STOCK_TRACE_RECEIPT, STOCK_TRACE_REVIEW } = PolicyResource;
+const { STOCK_TRACE_RECEIPT, STOCK_TRACE_REVIEW, STOCK_TRACE_EXPIRY_ZONE } = PolicyResource;
+type TraceResource =
+  | typeof STOCK_TRACE_RECEIPT
+  | typeof STOCK_TRACE_REVIEW
+  | typeof STOCK_TRACE_EXPIRY_ZONE;
 
 function movementView(row: TraceReceipt | Regularization) {
   const stamp = {
@@ -56,6 +70,7 @@ function movementView(row: TraceReceipt | Regularization) {
     quantity: row.quantity,
     unit: row.unit,
     result: row.result,
+    ...(row.expiryBasis ? { expiryBasis: row.expiryBasis } : {}),
   };
   return row.kind === 'receipt'
     ? { ...stamp, label: row.label, document: row.document, reasons: row.reasons }
@@ -76,7 +91,7 @@ export class StockTraceService {
 
   private async transaction<T>(
     subject: PolicySubject,
-    resource: typeof STOCK_TRACE_RECEIPT | typeof STOCK_TRACE_REVIEW,
+    resource: TraceResource,
     action: typeof CREATE | typeof LIST,
     work: (actor: PolicySubject, session: ClientSession) => Promise<T>,
   ): Promise<T> {
@@ -147,6 +162,58 @@ export class StockTraceService {
     );
   }
 
+  private zone(organizationId: Types.ObjectId, session: ClientSession) {
+    return this.store.findOne<ExpiryZone>(
+      {
+        _id: key('expiry-zone', organizationId.toHexString()),
+        organizationId,
+        kind: 'expiry-zone',
+      },
+      { session },
+    );
+  }
+
+  private async basis(
+    organizationId: Types.ObjectId,
+    session: ClientSession,
+    at: Date,
+  ): Promise<ExpiryBasis | null> {
+    const config = await this.zone(organizationId, session);
+    if (config?.version !== 1 || !isOperationalZone(config.timeZone)) return null;
+    const day = localCivilDay(at, config.timeZone);
+    return day ? { version: 1, timeZone: config.timeZone, day } : null;
+  }
+
+  configureExpiryZone(subject: PolicySubject, raw: unknown) {
+    return this.transaction(subject, STOCK_TRACE_EXPIRY_ZONE, CREATE, async (actor, session) => {
+      const { timeZone } = validated(ConfigureExpiryZoneDto, raw, ['timeZone']);
+      if (!isOperationalZone(timeZone)) throw new BadRequestException('Unsupported IANA time zone');
+      const at = traceNow();
+      if (!localCivilDay(at, timeZone)) throw unavailable();
+      const organizationId = oid(actor.organizationId);
+      const known = await this.zone(organizationId, session);
+      if (known) {
+        if (known.version !== 1 || known.timeZone !== timeZone) throw conflict();
+        return { timeZone, version: 1, configuredAt: known.at };
+      }
+      const _id = key('expiry-zone', organizationId.toHexString());
+      await this.store.insertOne(
+        {
+          _id,
+          organizationId,
+          actorId: oid(actor.id),
+          at,
+          timeZone,
+          version: 1,
+          kind: 'expiry-zone',
+        },
+        { session },
+      );
+      await this.auditWrite(actor, STOCK_TRACE_EXPIRY_ZONE, _id, session);
+      return { timeZone, version: 1, configuredAt: at };
+    });
+  }
+
   receive(subject: PolicySubject, raw: unknown, token: unknown) {
     return this.transaction(subject, STOCK_TRACE_RECEIPT, CREATE, async (actor, session) => {
       const dto = validated(TraceReceiptDto, raw, [
@@ -156,8 +223,7 @@ export class StockTraceService {
         'label',
         'document',
       ]);
-      const at = new Date();
-      const { label, document, reasons } = traceDecision(dto, at);
+      const { label, document } = traceDecision(dto, null);
       const organizationId = oid(actor.organizationId);
       const _id = key('receipt', actor.organizationId, actor.id, intentKey(token));
       const productId = oid(dto.productId),
@@ -194,7 +260,12 @@ export class StockTraceService {
         .session(session)
         .lean<{ saleUnit: string }>();
       if (!product || !['unit', 'kg'].includes(product.saleUnit)) throw missing();
+      const at = traceNow();
+      if (!Number.isFinite(at.getTime())) throw unavailable();
+      const basis = await this.basis(organizationId, session, at);
+      const { reasons } = traceDecision(dto, basis?.day ?? null);
       const row: TraceReceipt = {
+        ...(basis ? { expiryBasis: basis } : {}),
         _id,
         organizationId,
         actorId: oid(actor.id),
@@ -253,8 +324,6 @@ export class StockTraceService {
       const receiptId = validId(id);
       const dto = validated(RegularizeReceiptDto, raw, ['lot', 'expiry', 'reason']);
       const expiry = civilExpiry(dto.expiry);
-      const at = new Date();
-      const today = at.toISOString().slice(0, 10);
       const organizationId = oid(actor.organizationId);
       const parent = await this.store.findOne<TraceReceipt>(
         { _id: receiptId, organizationId, kind: 'receipt' },
@@ -271,10 +340,21 @@ export class StockTraceService {
         if (known.fingerprint !== fingerprint) throw conflict();
         return movementView(known);
       }
+      const at = traceNow();
+      const basis = await this.basis(organizationId, session, at);
       if (
+        !basis ||
         parent.result !== 'blocked' ||
-        expiry < today ||
-        [parent.label.expiry, parent.document.expiry].some((v) => v && v < today)
+        parent.reasons.includes('expired') ||
+        (parent.expiryBasis &&
+          (parent.expiryBasis.version !== 1 ||
+            parent.expiryBasis.timeZone !== basis.timeZone ||
+            !isCivilDate(parent.expiryBasis.day) ||
+            basis.day < parent.expiryBasis.day)) ||
+        currentCivilExpiry(expiry, basis.day) !== 'within_label_date' ||
+        [parent.label.expiry, parent.document.expiry].some(
+          (v) => v !== null && currentCivilExpiry(v, basis.day) !== 'within_label_date',
+        )
       )
         throw conflict();
       const owners = await this.owners(organizationId, session);
@@ -294,6 +374,7 @@ export class StockTraceService {
         attemptIds: [],
       }));
       const row: Regularization = {
+        expiryBasis: basis,
         _id,
         organizationId,
         actorId,
@@ -361,7 +442,22 @@ export class StockTraceService {
             .toArray()
         : [];
       const byId = new Map(attempts.map((a) => [a._id, a]));
+      const recorded = review ?? receipt;
+      const originalExpiry =
+        receipt.label.expiry === receipt.document.expiry ? receipt.label.expiry : null;
+      const basis =
+        recorded.result === 'verified' && recorded.expiryBasis?.version === 1
+          ? await this.basis(organizationId, session, traceNow())
+          : null;
+      const currentExpiry =
+        basis &&
+        basis.timeZone === recorded.expiryBasis?.timeZone &&
+        isCivilDate(recorded.expiryBasis.day) &&
+        basis.day >= recorded.expiryBasis.day
+          ? currentCivilExpiry(review ? review.expiry : originalExpiry, basis.day)
+          : 'undetermined';
       return {
+        currentExpiry,
         receipt: movementView(receipt),
         regularization: review ? movementView(review) : null,
         notices: notices.map((n) => ({

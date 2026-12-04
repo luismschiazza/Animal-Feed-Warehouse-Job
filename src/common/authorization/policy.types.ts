@@ -20,6 +20,7 @@ export enum PolicyResource {
   STOCK_BALANCE = 'stock-balance',
   STOCK_TRACE_RECEIPT = 'stock-trace-receipt',
   STOCK_TRACE_REVIEW = 'stock-trace-review',
+  STOCK_TRACE_EXPIRY_ZONE = 'stock-trace-expiry-zone',
   USER = 'user',
   AUDIT_EVENT = 'audit_event',
   OWN_AUDIT_EVENT = 'own_audit_event',

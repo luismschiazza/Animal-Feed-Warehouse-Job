@@ -24,6 +24,7 @@ import { StockLocationsModule } from '@/features/stock-locations/stock-locations
 import { StockLocationsService } from '@/features/stock-locations/stock-locations.service';
 import { StockReceiptsModule } from '@/features/stock-receipts/stock-receipts.module';
 import { StockReceiptsService } from '@/features/stock-receipts/stock-receipts.service';
+import * as civilValidity from '@/features/stock-trace/civil-validity';
 import { StockTraceModule } from '@/features/stock-trace/stock-trace.module';
 import { TRACE_COLLECTION, traceCollection } from '@/features/stock-trace/stock-trace.store';
 
@@ -263,6 +264,12 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       return { id: user.id as string, tokens };
     }
 
+    async function seedZone() {
+      const owner = await member(Role.ORGANIZATION_OWNER);
+      expect((await send('/expiry-zone', { timeZone: 'UTC' }, owner.tokens[0])).status).toBe(200);
+      await model('OrganizationMembership').deleteOne({ organizationId: a, userId: owner.id });
+    }
+
     beforeAll(async () => {
       await db.db.createCollection(TRACE_COLLECTION);
     });
@@ -278,7 +285,153 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       else process.env.STOCK_TRACE_SYNTHETIC = previous.trace;
     });
 
+    it('limits immutable zone configuration to current owners, with audited concurrent replay', async () => {
+      const owner = await member(Role.ORGANIZATION_OWNER, [a, b]);
+      const token = owner.tokens[0],
+        zone = { timeZone: 'America/Sao_Paulo' };
+      expect((await send('/expiry-zone', zone)).status).toBe(403);
+      for (const bad of [
+        {},
+        { timeZone: '+03:00' },
+        { timeZone: 'Invalid/Zone' },
+        { ...zone, organizationId: b.toString() },
+      ]) {
+        expect((await send('/expiry-zone', bad, token)).status).toBe(400);
+      }
+      delete process.env.STOCK_TRACE_SYNTHETIC;
+      expect((await send('/expiry-zone', zone, token)).status).toBe(404);
+      process.env.STOCK_TRACE_SYNTHETIC = 'true';
+      const env = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = 'production';
+        expect((await send('/expiry-zone', zone, token)).status).toBe(404);
+      } finally {
+        if (env === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = env;
+      }
+      const audit = { event: AuditEvent.STOCK_TRACE, result: 'allowed' };
+      await db.db.command({
+        collMod: 'security_audit_events',
+        validator: { $nor: [audit] },
+        validationLevel: 'strict',
+      });
+      try {
+        expect((await send('/expiry-zone', zone, token)).status).toBe(503);
+        expect(await operator().countDocuments({ kind: 'expiry-zone' })).toBe(0);
+      } finally {
+        await db.db.command({
+          collMod: 'security_audit_events',
+          validator: {},
+          validationLevel: 'strict',
+        });
+      }
+      const [first, replay] = await Promise.all([
+        send('/expiry-zone', zone, token),
+        send('/expiry-zone', zone, token, randomUUID(), 1),
+      ]);
+      expect([first.status, replay.status]).toEqual([200, 200]);
+      expect(first.headers['cache-control']).toBe('no-store');
+      expect(first.body).toEqual(replay.body);
+      expect((await send('/expiry-zone', { timeZone: 'UTC' }, token)).status).toBe(409);
+      expect(await operator().countDocuments({ kind: 'expiry-zone', organizationId: a })).toBe(1);
+      expect(await operator().countDocuments({ kind: 'expiry-zone', organizationId: b })).toBe(0);
+      expect(
+        await model('SecurityAuditRecord').countDocuments({
+          ...audit,
+          resource: 'stock-trace-expiry-zone',
+          targetId: { $exists: true },
+        }),
+      ).toBe(1);
+    });
+
+    it('checks local rollover at HTTP runtime without changing history or falling back on absent/invalid zones', async () => {
+      const owner = await member(Role.ORGANIZATION_OWNER, [a, b]);
+      const dtoA = await stock(),
+        dtoB = await stock(tokenB);
+      const observed = { lot: '001A', expiry: '2028-02-29' };
+      const body = (dto: typeof dtoA) => ({ ...dto, label: observed, document: observed });
+      const clock = jest
+        .spyOn(civilValidity, 'traceNow')
+        .mockReturnValue(new Date('2028-03-01T02:59:59.999Z'));
+      try {
+        const key = randomUUID();
+        const missingZone = await receive(body(dtoA), tokenA, key);
+        expect(missingZone.status).toBe(200);
+        expect(missingZone.body).toMatchObject({
+          result: 'blocked',
+          reasons: ['expiry_unavailable'],
+        });
+        expect((await review(missingZone.body.id)).status).toBe(409);
+        for (const [timeZone, token] of [
+          ['America/Sao_Paulo', owner.tokens[0]],
+          ['UTC', owner.tokens[1]],
+        ] as const) {
+          expect((await send('/expiry-zone', { timeZone }, token)).status).toBe(200);
+        }
+        expect((await receive(body(dtoA), tokenA, key)).body).toEqual(missingZone.body);
+        for (const [document, reason] of [
+          [{ lot: observed.lot }, 'missing'],
+          [{ ...observed, expiry: '2028-03-01' }, 'divergent'],
+        ] as const) {
+          const uncertain = await receive({ ...body(dtoA), document });
+          expect(uncertain.status).toBe(200);
+          expect(uncertain.body).toMatchObject({ result: 'blocked', reasons: [reason] });
+          expect((await inspect(uncertain.body.id)).body.currentExpiry).toBe('undetermined');
+        }
+        const reviewed = await review(missingZone.body.id, tokenA, randomUUID(), {
+          ...observed,
+          reason: verified.reason,
+        });
+        expect(reviewed.status).toBe(200);
+        const checked = await receive(body(dtoA));
+        expect(checked.body).toMatchObject({
+          result: 'verified',
+          expiryBasis: { day: '2028-02-29', timeZone: 'America/Sao_Paulo' },
+        });
+        expect((await receive(body(dtoB), tokenB)).body).toMatchObject({
+          result: 'blocked',
+          reasons: ['expired'],
+        });
+        const initial = await inspect(checked.body.id);
+        expect(initial.body.currentExpiry).toBe('within_label_date');
+        // In this fixture only, remove the basis to represent a verified pre-migration event.
+        await operator().updateOne({ _id: checked.body.id }, { $unset: { expiryBasis: '' } });
+        expect((await inspect(checked.body.id)).body.currentExpiry).toBe('undetermined');
+        await operator().updateOne(
+          { _id: checked.body.id },
+          { $set: { expiryBasis: checked.body.expiryBasis } },
+        );
+        clock.mockReturnValue(new Date('2028-03-01T03:00:00.000Z'));
+        const expired = await inspect(checked.body.id);
+        expect(expired.body.currentExpiry).toBe('expired');
+        expect(expired.body.receipt).toEqual(initial.body.receipt);
+        expect((await inspect(missingZone.body.id)).body).toMatchObject({
+          currentExpiry: 'expired',
+          regularization: reviewed.body,
+        });
+        expect((await receive(body(dtoA))).body).toMatchObject({
+          result: 'blocked',
+          reasons: ['expired'],
+        });
+        await operator().updateOne(
+          { kind: 'expiry-zone', organizationId: a },
+          { $set: { timeZone: 'Invalid/Zone' } },
+        );
+        expect((await inspect(checked.body.id)).body.currentExpiry).toBe('undetermined');
+        const unavailable = await receive(body(dtoA));
+        expect(unavailable.body).toMatchObject({
+          result: 'blocked',
+          reasons: ['expiry_unavailable'],
+        });
+        expect((await review(unavailable.body.id)).status).toBe(409);
+        expect(await model('StockBalance').countDocuments()).toBe(0);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it('separates verified, absent, conflicting and expired observations without affecting legacy stock', async () => {
+      await seedZone();
       const dto = await stock();
       const idempotency = randomUUID();
       const absent = await receive(dto, tokenA, idempotency);
@@ -328,6 +481,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     });
 
     it('authorizes current roles, fans out only to owners of the receipt tenant, and preserves the original under races', async () => {
+      await seedZone();
       const dto = await stock();
       const owner1 = await member(Role.ORGANIZATION_OWNER, [a, b]);
       const owner2 = await member(Role.ORGANIZATION_OWNER);
@@ -372,6 +526,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     });
 
     it('leaves regularization and outbox absent on audit or intent write rejection, then recovers', async () => {
+      await seedZone();
       const dto = await stock();
       const initial = await receive(dto);
       expect(initial.status).toBe(200);
@@ -386,7 +541,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
         await db.db.command({ collMod: collection, validator, validationLevel: 'strict' });
         try {
           expect((await review(id, tokenA, key)).status).toBe(503);
-          expect(await operator().countDocuments()).toBe(1);
+          expect(await operator().countDocuments({ kind: { $ne: 'expiry-zone' } })).toBe(1);
           expect((await inspect(id)).body.regularization).toBeNull();
         } finally {
           await db.db.command({ collMod: collection, validator: {}, validationLevel: 'strict' });
@@ -398,6 +553,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     });
 
     it('rechecks manager authority at transaction entry after a previously authorized request', async () => {
+      await seedZone();
       const owner = await member(Role.ORGANIZATION_OWNER);
       const receipt = await receive(await stock());
       expect(receipt.status).toBe(200);
@@ -427,6 +583,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     });
 
     it('persists failed attempts and one simulated acceptance, while stale owners receive no acceptance', async () => {
+      await seedZone();
       const dto = await stock();
       const owner1 = await member(Role.ORGANIZATION_OWNER),
         owner2 = await member(Role.ORGANIZATION_OWNER);
