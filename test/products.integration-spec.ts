@@ -369,6 +369,15 @@ describe('Store products — real HTTP, original authentication and two Mongo po
           expect((await send('/expiry-zone', { timeZone }, token)).status).toBe(200);
         }
         expect((await receive(body(dtoA), tokenA, key)).body).toEqual(missingZone.body);
+        for (const [document, reason] of [
+          [{ lot: observed.lot }, 'missing'],
+          [{ ...observed, expiry: '2028-03-01' }, 'divergent'],
+        ] as const) {
+          const uncertain = await receive({ ...body(dtoA), document });
+          expect(uncertain.status).toBe(200);
+          expect(uncertain.body).toMatchObject({ result: 'blocked', reasons: [reason] });
+          expect((await inspect(uncertain.body.id)).body.currentExpiry).toBe('undetermined');
+        }
         const reviewed = await review(missingZone.body.id, tokenA, randomUUID(), {
           ...observed,
           reason: verified.reason,
