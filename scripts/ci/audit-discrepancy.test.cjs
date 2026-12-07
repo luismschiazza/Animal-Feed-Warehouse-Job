@@ -138,8 +138,24 @@ test('reviewed clean lock rejects semantic changes outside package records', () 
   const f = reviewedCheckout(withdrawnClean(afterExpiry)); f.lock.requires = !f.lock.requires;
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
 });
-test('previous reviewed lock is rejected even with simulated clean reports after the runtime fix', () => {
+function previousMongooseLock() {
   const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  for (const parent of ['@eslint/config-array', '@trivago/prettier-plugin-sort-imports',
+    '@typescript-eslint/typescript-estree', 'eslint', 'test-exclude']) {
+    Object.assign(f.lock.packages[`node_modules/${parent}/node_modules/minimatch`], {
+      version: '11.0.8',
+      resolved: 'https://registry.npmjs.org/minimatch/-/minimatch-11.0.8.tgz',
+      integrity: 'sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==',
+    });
+  }
+  assert.equal(digest(f.lock), 'dbac09e50ca152a7013c6275ffc014f45dbde3e0b8da68e297c81ce515a79459');
+  return f;
+}
+test('previous minimatch lock is rejected even with simulated clean reports', () => {
+  assert.throws(() => evaluate(previousMongooseLock(), afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+});
+test('older reviewed lock is rejected even with simulated clean reports after the runtime fix', () => {
+  const f = previousMongooseLock();
   f.lock.packages[''].dependencies.mongoose = '^8.24.7';
   Object.assign(f.lock.packages['node_modules/mongoose'], {
     version: '8.24.7',
@@ -167,6 +183,11 @@ test('reviewed lock rejects a development-only finding even with clean productio
   f.full.metadata.vulnerabilities.total = 1;
   f.exits.full = 1;
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: changed-development-scope/);
+});
+test('reviewed clean lock rejects findings in development with an inconsistent successful exit', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  f.full = fixture().full;
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED/);
 });
 test('reviewed clean lock cannot treat an active advisory as a clean withdrawal', () => {
   const f = reviewedCheckout(observed(fixture(), afterExpiry)); clean(f);
