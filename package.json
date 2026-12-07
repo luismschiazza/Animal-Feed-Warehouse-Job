@@ -106,7 +106,7 @@
   "overrides": {
     "test-exclude@7.0.2": {
       "glob": "14.0.6",
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "jest-config@30.5.2": {
       "glob": "14.0.6"
@@ -118,16 +118,16 @@
       "glob": "14.0.6"
     },
     "eslint@10.14.0": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "@eslint/config-array@0.23.5": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "@typescript-eslint/typescript-estree@8.72.1": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "@trivago/prettier-plugin-sort-imports@6.0.2": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.10"
     },
     "@nestjs/platform-express": {
       "multer": "2.5.0"
