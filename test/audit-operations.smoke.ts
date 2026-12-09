@@ -278,7 +278,11 @@ async function main() {
         occurredAt: new Date(),
         reason: 'accepted',
       };
-      const reconcile = async (scopeId: string, actorId = account.toString()) => {
+      const reconcile = async (
+        scopeId: string | null,
+        actorId = account.toString(),
+        targetRequest = requestId,
+      ) => {
         const { stdout, stderr } = await promisify(execFile)(
           process.execPath,
           ['-r', 'ts-node/register', 'src/commands/reconcile-login-audit.script.ts'],
@@ -286,10 +290,10 @@ async function main() {
             env: {
               ...process.env,
               AUDIT_MONGO_URL: readerUri.toString(),
-              AUDIT_SCOPE: 'organization',
-              AUDIT_SCOPE_ID: scopeId,
+              AUDIT_SCOPE: scopeId === null ? 'personal' : 'organization',
+              AUDIT_SCOPE_ID: scopeId ?? undefined,
               AUDIT_ACTOR_ID: actorId,
-              AUDIT_REQUEST_ID: requestId,
+              AUDIT_REQUEST_ID: targetRequest,
             },
           },
         );
@@ -327,6 +331,49 @@ async function main() {
         throw new Error('Ambiguous matches were resolved arbitrarily');
       if ((await general.countDocuments({ requestId })) !== 4)
         throw new Error('Read-only reconciler altered the journal');
+
+      const orphanRequest = randomUUID();
+      await writerModel.collection.insertOne({
+        ...admission,
+        _id: new Types.ObjectId(),
+        requestId: orphanRequest,
+        membershipId: null,
+        loginFinalAuditExpected: true,
+      });
+      await writerModel.collection.insertOne({
+        ...final,
+        _id: new Types.ObjectId(),
+        requestId: orphanRequest,
+        membershipId: null,
+      });
+      const orphan = await reconcile(
+        organizationId.toHexString(),
+        account.toString(),
+        orphanRequest,
+      );
+      if (orphan === 'final_confirmed')
+        console.error('REGRESSION: confirmed tenant receipts without membership');
+      if (orphan !== 'ambiguous')
+        throw new Error('Tenant receipts without membership must be ambiguous');
+
+      const personalRequest = randomUUID();
+      await writerModel.collection.insertOne({
+        ...admission,
+        _id: new Types.ObjectId(),
+        requestId: personalRequest,
+        organizationId: null,
+        membershipId: null,
+        loginFinalAuditExpected: true,
+      });
+      await writerModel.collection.insertOne({
+        ...final,
+        _id: new Types.ObjectId(),
+        requestId: personalRequest,
+        organizationId: null,
+        membershipId: null,
+      });
+      if ((await reconcile(null, account.toString(), personalRequest)) !== 'final_confirmed')
+        throw new Error('Personal receipts with explicit null membership must still match');
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

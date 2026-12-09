@@ -72,14 +72,19 @@ async function main() {
     const admissions = rows.filter((row) => row.event === AuditEvent.SESSION_ADMISSION);
     const final = rows.filter((row) => row.event === AuditEvent.LOGIN);
     const [admission] = admissions;
+    // A missing tenant membership is invalid, not equal to another missing membership.
+    const validMembership = (value: unknown) =>
+      organization ? value instanceof mongo.ObjectId : value === null;
     // No IDs in stdout. An early negative result is not proof that a write did not apply.
     if (!admissions.length && rows.length < 3) console.log('admission_not_identified');
     else if (
       admissions.length !== 1 ||
       !isSessionId(admission.sessionId) ||
+      !validMembership(admission.membershipId) ||
       final.length > 1 ||
       (final.length === 1 &&
-        (final[0].sessionId !== admission.sessionId ||
+        (!validMembership(final[0].membershipId) ||
+          final[0].sessionId !== admission.sessionId ||
           final[0].membershipId?.toHexString() !== admission.membershipId?.toHexString()))
     ) {
       console.log('ambiguous');
