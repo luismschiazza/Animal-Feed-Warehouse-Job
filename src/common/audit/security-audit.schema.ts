@@ -56,6 +56,8 @@ export class SecurityAuditRecord {
   @Prop({ type: SchemaTypes.ObjectId, default: null, immutable: true })
   organizationId: Types.ObjectId | null;
   @Prop({ type: String, default: null, immutable: true }) sessionId: string | null;
+  // Only ordinary login admissions promise a separately acknowledged final login audit.
+  @Prop({ type: Boolean, immutable: true }) loginFinalAuditExpected?: true;
   @Prop({ type: String, immutable: true }) resource?: string;
   @Prop({ type: String, immutable: true }) action?: string;
   @Prop({ type: String, immutable: true }) targetId?: string;

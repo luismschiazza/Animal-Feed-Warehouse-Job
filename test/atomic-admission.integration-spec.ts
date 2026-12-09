@@ -7,6 +7,7 @@ import * as bcrypt from 'bcryptjs';
 import { Connection, Model, Types } from 'mongoose';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as request from 'supertest';
 import { AuditContext } from '@/common/audit/audit-context.service';
 import { AuditEvent } from '@/common/audit/security-audit.schema';
@@ -14,7 +15,10 @@ import { AuthorizationModule } from '@/common/authorization/authorization.module
 import { AuthModule } from '@/features/auth/auth.module';
 import { SESSION_LIMIT_APPLICATION } from '@/features/auth/schemas/session-limit-revision.schema';
 import { AuthSessionsService } from '@/features/auth/services/auth-sessions.service';
-import { SessionSerializationService } from '@/features/auth/services/session-serialization.service';
+import {
+  SESSION_TRANSACTION_TIMEOUT_MS,
+  SessionSerializationService,
+} from '@/features/auth/services/session-serialization.service';
 import { generateRefreshToken } from '@/features/auth/tokens/refresh-token';
 
 // Two independent Nest applications, pools and driver sessions; one disposable database.
@@ -41,7 +45,11 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
           ignoreEnvVars: true,
           load: [() => ({ JWT_SECRET: 'disposable-only-jwt-secret' })],
         }),
-        MongooseModule.forRoot(uri, { dbName: database, serverSelectionTimeoutMS: 5_000 }),
+        MongooseModule.forRoot(uri, {
+          dbName: database,
+          serverSelectionTimeoutMS: 5_000,
+          monitorCommands: true,
+        }),
         EventEmitterModule.forRoot(),
         AuthModule,
         AuthorizationModule,
@@ -390,6 +398,21 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
       for (let i = 0; i < 3; i++) {
         const r = await login(i % 2).expect(503);
         expect(r.body).not.toHaveProperty('access_token');
+        const operation = { requestId: r.headers['x-request-id'], organizationId: a };
+        expect(
+          await model('SecurityAuditRecord').countDocuments({
+            ...operation,
+            event: AuditEvent.SESSION_ADMISSION,
+            loginFinalAuditExpected: true,
+          }),
+        ).toBe(1);
+        expect(
+          await model('SecurityAuditRecord').countDocuments({
+            ...operation,
+            event: AuditEvent.LOGIN,
+            result: 'allowed',
+          }),
+        ).toBe(0);
       }
       await login(1).expect(409);
       expect(await active()).toHaveLength(3);
@@ -525,6 +548,126 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
     }
     await login(1, a).expect(201);
     await login(0, b).expect(201);
+  });
+  it('rechecks membership after a real fence conflict and refuses a revoked organization', async () => {
+    const observer = apps[0].get<Connection>(getConnectionToken());
+    const contender = apps[1].get<Connection>(getConnectionToken()).getClient();
+    const held = await observer.startSession();
+    held.startTransaction();
+    let seen: () => void;
+    const conflict = new Promise<void>((resolve) => (seen = resolve));
+    const listener = (e: { commandName: string; failure: unknown }) => {
+      if (e.commandName === 'findAndModify' && (e.failure as { code?: number })?.code === 112)
+        seen();
+    };
+    const count = (name: string, query: object) =>
+      observer.models[name].countDocuments(query).read('primary').readConcern('majority');
+    let result: Promise<request.Response>;
+    try {
+      await model('SessionSerialization').updateOne(
+        { _id: SESSION_LIMIT_APPLICATION },
+        { $inc: { sequence: 1 } },
+        { session: held },
+      );
+      contender.on('commandFailed', listener);
+      result = login(1).then((r) => r);
+      await Promise.race([
+        conflict,
+        result.then(() => {
+          throw new Error('Admission completed before the observed fence conflict');
+        }),
+      ]);
+      const changed = await model('OrganizationMembership').updateOne(
+        { userId: uid, organizationId: a },
+        { $set: { status: 'suspended' } },
+        { writeConcern: { w: 'majority', j: true } },
+      );
+      expect(changed.modifiedCount).toBe(1);
+      await held.abortTransaction();
+      const denied = await result;
+      expect(denied.status).toBe(403);
+      expect(denied.body).not.toHaveProperty('refresh_token');
+      expect(await count('AuthSession', { organizationId: a })).toBe(0);
+      expect(await count('SecurityAuditRecord', { event: AuditEvent.SESSION_ADMISSION })).toBe(0);
+    } finally {
+      contender.off('commandFailed', listener);
+      if (held.inTransaction()) await held.abortTransaction();
+      await held.endSession();
+      await result?.catch(() => undefined);
+    }
+    await login(1, b).expect(201);
+    expect(await count('AuthSession', { organizationId: b })).toBe(1);
+    expect(
+      await count('SecurityAuditRecord', {
+        event: AuditEvent.SESSION_ADMISSION,
+        result: 'allowed',
+      }),
+    ).toBe(1);
+  });
+  it('aborts expired admission after a real client disconnect even if the body already wrote', async () => {
+    const coordinator = apps[0].get(SessionSerializationService);
+    const real = coordinator.run.bind(coordinator);
+    let mark: () => void, release: () => void, finish: () => void;
+    const written = new Promise<void>((r) => (mark = r));
+    const gate = new Promise<void>((r) => (release = r));
+    const settled = new Promise<void>((r) => (finish = r));
+    const spy = jest.spyOn(coordinator, 'run').mockImplementationOnce(async (body) => {
+      try {
+        return await real(async (session, now, sequence) => {
+          const result = await body(session, now, sequence);
+          mark();
+          await gate;
+          return result;
+        });
+      } finally {
+        finish();
+      }
+    });
+    const controller = new AbortController();
+    await db.db.admin().command({ setParameter: 1, transactionLifetimeLimitSeconds: 60 });
+    const pending = fetch((await apps[0].getUrl()) + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        email: 'atomic@example.test',
+        password,
+        organizationId: a.toString(),
+      }),
+    }).catch((error: unknown) => error);
+    const completion = { event: AuditEvent.SESSION_ADMISSION, result: 'allowed' };
+    const readCount = (name: string, filter: object = {}) =>
+      apps[1]
+        .get<Connection>(getConnectionToken())
+        .models[name].countDocuments(filter)
+        .read('primary')
+        .readConcern('majority');
+    try {
+      await Promise.race([
+        written,
+        pending.then(() => {
+          throw new Error('Admission completed before disconnect barrier');
+        }),
+      ]);
+      controller.abort();
+      expect(await pending).toMatchObject({ name: 'AbortError' });
+      expect(await readCount('AuthSession')).toBe(0);
+      expect(await readCount('SecurityAuditRecord', completion)).toBe(0);
+      await delay(SESSION_TRANSACTION_TIMEOUT_MS);
+      release();
+      await settled;
+      expect(await readCount('AuthSession')).toBe(0);
+      expect(await readCount('SecurityAuditRecord', completion)).toBe(0);
+    } finally {
+      controller.abort();
+      release();
+      spy.mockRestore();
+      await db.db.admin().command({ setParameter: 1, transactionLifetimeLimitSeconds: 5 });
+    }
+    await login(1, b).expect(201);
+    expect(await readCount('AuthSession', { organizationId: a })).toBe(0);
+    expect(await readCount('AuthSession', { organizationId: b })).toBe(1);
+    expect(await readCount('SecurityAuditRecord', completion)).toBe(1);
   });
   it('retries a real dropped commit connection without duplicating sessions or admission receipts', async () => {
     await db.db.admin().command({

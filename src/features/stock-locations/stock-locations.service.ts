@@ -13,6 +13,7 @@ import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { SecurityAuditService } from '@/common/audit/security-audit.service';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
 import { ScopedResourcesService } from '@/common/authorization/scoped-resources.service';
+import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import { CreateStockLocationDto, ListStockLocationsDto } from './stock-location.dto';
 import {
   StockLocation,
@@ -89,7 +90,8 @@ export class StockLocationsService {
       await verifyStockLocationIndexes(this.locations);
       const session = await this.connection.startSession();
       try {
-        return await session.withTransaction(
+        return await observedTransaction(
+          session,
           async () => {
             const { actor } = await this.resources.authorize(resource, action, subject);
             const [row] = await this.locations.create(
@@ -121,7 +123,7 @@ export class StockLocationsService {
           },
         );
       } finally {
-        await session.endSession();
+        await observedEndSession(session);
       }
     });
   }

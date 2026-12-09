@@ -169,12 +169,26 @@ export class AuthService {
         organizationId === undefined
           ? undefined
           : await this.organizations.requireActiveMembership(account.id, organizationId);
-      const identity = access ? this.tenantIdentity(account, access) : actor;
+      let identity = access ? this.tenantIdentity(account, access) : actor;
       const session = await this.sessions.create(
         account.id,
         metadata,
         access?.organizationId,
         identity,
+        async (attempt) => {
+          const current = await this.requireActiveAccount(account.id, attempt);
+          identity = access
+            ? this.tenantIdentity(
+                current,
+                await this.organizations.requireActiveMembership(
+                  current.id,
+                  access.organizationId,
+                  attempt,
+                ),
+              )
+            : this.personalIdentity(current);
+          return identity;
+        },
       );
       actor = { ...identity, sessionId: session.sessionId };
       pair = this.issueTokenPair(identity, session.sessionId, session.refreshToken);
@@ -208,8 +222,8 @@ export class AuthService {
     return { message: 'Logged out successfully' };
   }
 
-  private async requireActiveAccount(userId: string) {
-    const user = await this.usersService.findOneById(userId);
+  private async requireActiveAccount(userId: string, session?: ClientSession) {
+    const user = await this.usersService.findOneById(userId, session);
     if (!user || user.status !== AccountStatus.ACTIVE) {
       throw new UnauthorizedException('Invalid or inactive account');
     }

@@ -1,6 +1,8 @@
-import { Controller, Get, INestApplication } from '@nestjs/common';
+import { Controller, ForbiddenException, Get, INestApplication, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { APP_FILTER } from '@nestjs/core';
 import { getConnectionToken } from '@nestjs/mongoose';
+import { ExpressAdapter } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Request, Response } from 'express';
 import { EventEmitter } from 'node:events';
@@ -8,11 +10,25 @@ import { Server } from 'node:http';
 import * as request from 'supertest';
 import { HealthController } from '@/app/operations/health.controller';
 import { OperationsService } from '@/app/operations/operations.service';
+import { AuditContext } from '@/common/audit/audit-context.service';
+import { SecurityAuditService } from '@/common/audit/security-audit.service';
+import { SecurityExceptionFilter } from '@/common/audit/security-exception.filter';
 import { configureApp } from '@/common/bootstrap/app-setup';
+import { retainHttpWork, trackNestRoutes } from '@/common/bootstrap/http-work';
 
 let arrived: () => void;
 let release: () => void;
 let gate: Promise<void>;
+
+let guardArrived: () => void;
+let guardGate: Promise<void>;
+const guard = {
+  async canActivate() {
+    guardArrived();
+    await guardGate;
+    throw new ForbiddenException();
+  },
+};
 
 @Controller('work')
 class WorkController {
@@ -22,30 +38,52 @@ class WorkController {
     await gate;
     return { completed: true };
   }
+
+  @Get('guarded')
+  @UseGuards(guard)
+  guarded() {
+    throw new Error('The denied guard must prevent the handler from executing');
+  }
 }
 
 describe('Operational probes and drain', () => {
   let app: INestApplication;
   let operations: OperationsService;
   const command = jest.fn();
+  const record = jest.fn();
+  let disconnected: () => void;
   const connection = { readyState: 1, db: { admin: () => ({ command }) } };
 
   beforeEach(async () => {
     connection.readyState = 1;
     command.mockReset().mockResolvedValue({ isWritablePrimary: true, setName: 'test' });
+    record.mockReset().mockResolvedValue(undefined);
     const module = await Test.createTestingModule({
       controllers: [HealthController, WorkController],
-      providers: [OperationsService, { provide: getConnectionToken(), useValue: connection }],
+      providers: [
+        OperationsService,
+        AuditContext,
+        { provide: getConnectionToken(), useValue: connection },
+        { provide: SecurityAuditService, useValue: { record } },
+        { provide: APP_FILTER, useClass: SecurityExceptionFilter },
+      ],
     }).compile();
-    app = module.createNestApplication();
+    const adapter = new ExpressAdapter();
+    trackNestRoutes(adapter);
+    app = module.createNestApplication(adapter, { logger: false });
     operations = app.get(OperationsService);
     operations.bindServer(app.getHttpServer());
     app.use(operations.track);
+    app.use((_req: Request, res: Response, next: () => void) => {
+      if (disconnected) res.once('close', disconnected);
+      next();
+    });
     configureApp(app, new ConfigService());
     await app.listen(0, '127.0.0.1');
   });
 
   afterEach(async () => {
+    disconnected = undefined;
     release?.();
     await app.close();
   });
@@ -110,6 +148,44 @@ describe('Operational probes and drain', () => {
     expect(drained).toBe(true);
   });
 
+  it('drains a disconnected guard and the async exception audit even when Nest does not await the filter', async () => {
+    let releaseGuard: () => void, releaseAudit: () => void;
+    guardGate = new Promise<void>((resolve) => (releaseGuard = resolve));
+    const admitted = new Promise<void>((resolve) => (guardArrived = resolve));
+    const closed = new Promise<void>((resolve) => (disconnected = resolve));
+    const auditStarted = new Promise<void>((arrive) => {
+      record.mockImplementationOnce(() => {
+        arrive();
+        return new Promise<void>((resolve) => (releaseAudit = resolve));
+      });
+    });
+    const client = new AbortController();
+    const response = fetch((await app.getUrl()) + '/api/work/guarded', { signal: client.signal });
+    const disconnectedResponse = expect(response).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      await admitted;
+      client.abort();
+      await disconnectedResponse;
+      await closed;
+      let drained = false;
+      const end = operations.beforeApplicationShutdown().then(() => (drained = true));
+      await request(app.getHttpServer()).get('/api/work').expect(503);
+      expect(drained).toBe(false);
+      releaseGuard();
+      await auditStarted;
+      // Let the route proxy settle; only the exception-filter lease should remain.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(drained).toBe(false);
+      releaseAudit();
+      await end;
+      expect(drained).toBe(true);
+    } finally {
+      client.abort();
+      releaseGuard();
+      releaseAudit?.();
+    }
+  });
+
   it('stops accepting connections before force-closing after the grace budget', async () => {
     const order: string[] = [];
     operations.bindServer({
@@ -118,11 +194,10 @@ describe('Operational probes and drain', () => {
       closeAllConnections: () => order.push('close-connections'),
     } as unknown as Server);
     const response = new EventEmitter();
-    operations.track(
-      { method: 'GET', path: '/api/work' } as Request,
-      response as unknown as Response,
-      jest.fn(),
-    );
+    const req = { method: 'GET', path: '/api/work' } as Request;
+    operations.track(req, response as unknown as Response, jest.fn());
+    const releaseWork = retainHttpWork(req);
+    response.emit('close');
     jest.useFakeTimers();
     try {
       const draining = operations.beforeApplicationShutdown();
@@ -133,7 +208,7 @@ describe('Operational probes and drain', () => {
       expect(order).toEqual(['stop-accepting', 'close-connections']);
     } finally {
       jest.useRealTimers();
-      response.emit('close');
+      releaseWork();
     }
   });
 });

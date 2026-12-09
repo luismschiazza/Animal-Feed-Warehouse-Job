@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { AuditActor, SecurityAuditService } from '@/common/audit/security-audit.service';
 import { SessionPage } from '../interfaces/session-summary.interface';
@@ -40,6 +40,7 @@ export class AuthSessionsService {
     metadata: SessionMetadata = {},
     organizationId?: string,
     verifiedActor?: AuditActor,
+    verifyAttempt?: (session: ClientSession) => Promise<AuditActor>,
   ) {
     if (
       !/^[a-f0-9]{24}$/i.test(userId) ||
@@ -51,6 +52,14 @@ export class AuthSessionsService {
     const credential = generateRefreshToken();
     // Stable credentials across transaction retries; nothing is returned before commit.
     const saved = await this.serialization.run(async (session, now, sequence) => {
+      // Controller login re-resolves authority in each transaction snapshot.
+      // Neither a preflight actor nor a previous attempt authorizes this one.
+      const attemptActor = verifyAttempt ? await verifyAttempt(session) : verifiedActor;
+      if (
+        attemptActor &&
+        (attemptActor.id !== userId || attemptActor.organizationId !== organizationId)
+      )
+        throw this.invalidSession();
       const scope = {
         userId: new Types.ObjectId(userId),
         organizationId: organizationId === undefined ? null : new Types.ObjectId(organizationId),
@@ -95,7 +104,13 @@ export class AuthSessionsService {
         AuditEvent.SESSION_ADMISSION,
         'allowed',
         'service',
-        verifiedActor ? { ...verifiedActor, sessionId: credential.sessionId } : undefined,
+        attemptActor
+          ? {
+              ...attemptActor,
+              sessionId: credential.sessionId,
+              ...(verifyAttempt ? { loginFinalAuditExpected: true as const } : {}),
+            }
+          : undefined,
         undefined,
         session,
       );

@@ -1,15 +1,19 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import { ExpressAdapter } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { configureApp } from '@/common/bootstrap/app-setup';
+import { trackNestRoutes } from '@/common/bootstrap/http-work';
 import { AppModule } from './app/app.module';
 import { OperationsService } from './app/operations/operations.service';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
 
-  const app = await NestFactory.create(AppModule);
+  const adapter = new ExpressAdapter();
+  trackNestRoutes(adapter);
+  const app = await NestFactory.create(AppModule, adapter);
 
   const configService = app.get(ConfigService);
 

@@ -14,11 +14,14 @@ import {
   SecurityAuditSchema,
 } from '../src/common/audit/security-audit.schema';
 import { SecurityAuditService } from '../src/common/audit/security-audit.service';
+import { Role } from '../src/common/enums/role.enum';
 import {
   SessionLimitRevision,
   SessionLimitRevisionSchema,
 } from '../src/features/auth/schemas/session-limit-revision.schema';
 import {
+  RevocationAction,
+  RevocationScope,
   SessionRevocation,
   SessionRevocationSchema,
 } from '../src/features/auth/schemas/session-revocation.schema';
@@ -137,8 +140,8 @@ async function main() {
     const account = new Types.ObjectId(),
       sid = randomUUID();
     await writerRevocations.create({
-      scope: 'session',
-      action: 'revoke_session',
+      scope: RevocationScope.SESSION,
+      action: RevocationAction.REVOKE,
       initiator: 'user',
       actorUserId: account,
       actorSessionId: sid,
@@ -159,7 +162,7 @@ async function main() {
       previousLimit: 3,
       actorUserId: account,
       membershipId: new Types.ObjectId(),
-      roles: ['SYSTEM_ADMIN'],
+      roles: [Role.SYSTEM_ADMIN],
       requestId: randomUUID(),
       occurredAt: new Date(),
     });
@@ -262,6 +265,68 @@ async function main() {
       );
       const manifest = JSON.parse(await readFile(destination + '.manifest.json', 'utf8'));
       if (manifest.count !== 1) throw new Error('Read-only CLI export failed');
+
+      const requestId = randomUUID();
+      const organizationId = new Types.ObjectId();
+      const receipt = {
+        requestId,
+        actorUserId: account,
+        organizationId,
+        membershipId: new Types.ObjectId(),
+        sessionId: sid,
+        result: 'allowed' as const,
+        occurredAt: new Date(),
+        reason: 'accepted',
+      };
+      const reconcile = async (scopeId: string, actorId = account.toString()) => {
+        const { stdout, stderr } = await promisify(execFile)(
+          process.execPath,
+          ['-r', 'ts-node/register', 'src/commands/reconcile-login-audit.script.ts'],
+          {
+            env: {
+              ...process.env,
+              AUDIT_MONGO_URL: readerUri.toString(),
+              AUDIT_SCOPE: 'organization',
+              AUDIT_SCOPE_ID: scopeId,
+              AUDIT_ACTOR_ID: actorId,
+              AUDIT_REQUEST_ID: requestId,
+            },
+          },
+        );
+        if (stderr) throw new Error('Unexpected audit CLI diagnostic');
+        return stdout.trim();
+      };
+      const admission = {
+        ...receipt,
+        event: AuditEvent.SESSION_ADMISSION,
+        phase: 'service' as const,
+      };
+      await writerModel.collection.insertOne(admission);
+      if ((await reconcile(organizationId.toHexString())) !== 'admission_not_identified')
+        throw new Error('Historical admission incorrectly classified');
+      await writerModel.collection.insertOne({
+        ...admission,
+        _id: new Types.ObjectId(),
+        loginFinalAuditExpected: true,
+      });
+      if ((await reconcile(organizationId.toHexString())) !== 'final_unconfirmed_now')
+        throw new Error('Marked admission not found through read-only ACL');
+      const final = { ...receipt, event: AuditEvent.LOGIN, phase: 'auth' as const };
+      await writerModel.collection.insertOne(final);
+      if ((await reconcile(organizationId.toHexString())) !== 'final_confirmed')
+        throw new Error('Matching final receipt not identified');
+      if ((await reconcile(new Types.ObjectId().toHexString())) !== 'admission_not_identified')
+        throw new Error('Another organization saw audit evidence');
+      if (
+        (await reconcile(organizationId.toHexString(), new Types.ObjectId().toHexString())) !==
+        'admission_not_identified'
+      )
+        throw new Error('Another account saw audit evidence');
+      await writerModel.collection.insertOne({ ...final, _id: new Types.ObjectId() });
+      if ((await reconcile(organizationId.toHexString())) !== 'ambiguous')
+        throw new Error('Ambiguous matches were resolved arbitrarily');
+      if ((await general.countDocuments({ requestId })) !== 4)
+        throw new Error('Read-only reconciler altered the journal');
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
