@@ -204,6 +204,36 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     for (const app of apps ?? []) await app.close();
   });
 
+  it.each([
+    ['disciplines', 'Discipline'],
+    ['attendances', 'Attendance'],
+    ['grades', 'Grade'],
+    ['meetings', 'Meeting'],
+  ])('does not expose %s or modify preserved legacy documents', async (collection, modelName) => {
+    const records = db.db.collection(collection);
+    const sentinel = { _id: new Types.ObjectId(), note: 'legacy fixture' };
+    await records.insertOne(sentinel);
+    try {
+      expect(db.models[modelName]).toBeUndefined();
+      const root = `/api/${collection}`;
+      const item = `${root}/${sentinel._id}`;
+      await http().get(root).auth(tokenA, { type: 'bearer' }).expect(404);
+      await http().post(root).auth(tokenA, { type: 'bearer' }).send({ name: 'new' }).expect(404);
+      await http().get(item).auth(tokenA, { type: 'bearer' }).expect(404);
+      await http()
+        .patch(item)
+        .auth(tokenA, { type: 'bearer' })
+        .send({ note: 'changed' })
+        .expect(404);
+      await http().delete(item).auth(tokenA, { type: 'bearer' }).expect(404);
+      expect(await records.findOne({ _id: sentinel._id })).toEqual(sentinel);
+      expect(await records.countDocuments()).toBe(1);
+    } finally {
+      // Only this disposable test's record; no collection cleanup in application code.
+      await records.deleteOne({ _id: sentinel._id });
+    }
+  });
+
   describe('synthetic stock trace', () => {
     const base = '/api/stock-trace';
     const previous = {
@@ -2168,7 +2198,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     }
   });
 
-  it('defends direct service callers and blocks the legacy generic CRUD bypass for products', async () => {
+  it('defends direct service callers and does not expose products through user readers', async () => {
     const actor = await subject(),
       service = apps[0].get(ProductsService),
       generic = apps[0].get(ScopedResourcesService);
@@ -2185,7 +2215,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       service.update(p._id.toString(), { sku: 'OTHER' } as any, actor),
     ).rejects.toThrow();
     await expect(service.update(p._id.toString(), {} as any, actor)).rejects.toThrow();
-    await expect(generic.delete(PolicyResource.PRODUCT, p._id.toString(), actor)).rejects.toThrow();
+    await expect(generic.get(PolicyResource.PRODUCT, p._id.toString(), actor)).rejects.toThrow();
     await expect(generic.list(PolicyResource.PRODUCT, actor)).rejects.toThrow();
     await model('OrganizationMembership').updateOne(
       { userId: uid, organizationId: a },

@@ -1,0 +1,7 @@
+# Retirada das features escolares
+
+A aplicação deixa de expor `/api/disciplines`, `/api/attendances`, `/api/grades` e `/api/meetings`, inclusive CRUD de itens. Isso retira os módulos Nest, registros Mongoose, políticas `legacy_*`, listeners e fixtures dessas quatro features. O serviço compartilhado mantém a autorização por tenant do catálogo e as leituras de usuário, sem o CRUD escolar genérico. As operações de catálogo e estoque continuam nos próprios serviços; não se convertem dados escolares em produtos, lotes ou saldo.
+
+O código não consulta, migra, renomeia, trunca nem exclui as coleções legadas. Os relacionamentos históricos (presença/notas a disciplina e conta, participantes de reunião a conta) deixam de ser resolvidos pela aplicação, não são apagados. Antes de publicar, o operador precisa levantar consumidores das rotas e dependências externas, confirmar retenção/backup e aprovar separadamente qualquer acesso ou descarte. Não executar comandos de migração/DDL associados a essa retirada. O histórico de Git e os estudos de ABAC/PBAC documentam o contrato anterior, não uma superfície atual.
+
+O comando antigo de seed continua recusando execução. O demo comercial guardado segue separado. Preservados o transporte de mail, Handlebars, asset CSS e inliner offline; o template genérico usa texto escapado por padrão e há smoke de empacotamento/renderização, sem integração nova de envio. Não há listener escolar nem promessa de entrega de aviso comercial.

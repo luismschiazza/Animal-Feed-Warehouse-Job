@@ -53,7 +53,7 @@ describe('PolicyEngine — explicit registry', () => {
     expect(
       engine.evaluate(
         { resource: PolicyResource.USER, action: PolicyAction.READ },
-        context([Role.SYSTEM_ADMIN], PolicyResource.LEGACY_GRADE),
+        context([Role.SYSTEM_ADMIN], PolicyResource.PRODUCT),
       ).allowed,
     ).toBe(false);
   });
@@ -85,7 +85,7 @@ describe('PolicyEngine — explicit registry', () => {
   });
 
   it('ownership never bypasses roles, tenant scope or a locked resource', () => {
-    const policy = { resource: PolicyResource.LEGACY_GRADE, action: PolicyAction.UPDATE };
+    const policy = { resource: PolicyResource.PRODUCT, action: PolicyAction.UPDATE };
     const input = context([Role.MANAGER], policy.resource);
     expect(engine.evaluate(policy, input).allowed).toBe(true);
     input.resource.accessState = 'locked';

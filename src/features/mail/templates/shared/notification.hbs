@@ -1,9 +1,4 @@
-{{> school-layout
-  subject=subject
-  logoUrl=logoUrl
-  headerBadge="Notification"
-  body=(concat
-    "<p>Hello <strong>" userName "</strong>,</p>"
-    "<p>" message "</p>"
-  )
-}}
+{{#> mail-layout headerBadge="Notification"}}
+  <p>Hello <strong>{{userName}}</strong>,</p>
+  <p>{{message}}</p>
+{{/mail-layout}}
