@@ -7,6 +7,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, PipelineStage } from 'mongoose';
 import { verifyAuditIndexes } from '@/common/audit/audit-indexes';
+import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import { SESSION_LIMIT_APPLICATION } from '../schemas/session-limit-revision.schema';
 import { SessionSerialization } from '../schemas/session-serialization.schema';
 
@@ -75,11 +76,23 @@ export class SessionSerializationService implements OnModuleInit {
   async run<T>(
     work: (session: ClientSession, serverNow: Date, sequence: number) => Promise<T>,
   ): Promise<T> {
+    const deadline = performance.now() + SESSION_TRANSACTION_TIMEOUT_MS;
+    const assertBudget = () => {
+      if (performance.now() >= deadline) {
+        // A local, non-retryable error. The driver aborts the current attempt
+        // before propagating it; it must not cause a fresh transaction.
+        throw new ServiceUnavailableException('Session coordination unavailable');
+      }
+    };
     let session: ClientSession;
     try {
       session = await this.fence.db.startSession();
-      return await session.withTransaction(
+      return await observedTransaction(
+        session,
         async () => {
+          // Driver retries can outlive its deprecated timeoutMS option. Do not
+          // start another database operation here once our budget is exhausted.
+          assertBudget();
           // FIRST operation: write conflict forces a fresh transaction snapshot on retry.
           const row = await this.fence
             .findOneAndUpdate(
@@ -94,7 +107,7 @@ export class SessionSerializationService implements OnModuleInit {
                 },
               },
               [{ $set: { sequence: { $add: ['$sequence', 1] }, serverNow: '$$NOW' } }],
-              { session, new: true, maxTimeMS: 5_000 },
+              { session, new: true, maxTimeMS: 5_000, updatePipeline: true },
             )
             .lean()
             .exec();
@@ -106,7 +119,12 @@ export class SessionSerializationService implements OnModuleInit {
             !Number.isFinite(row.serverNow.getTime())
           )
             throw new ServiceUnavailableException('Session coordination unavailable');
-          return work(session, row.serverNow, row.sequence);
+          assertBudget();
+          const result = await work(session, row.serverNow, row.sequence);
+          // Last check before handing a successful body to the driver for
+          // commit. This does not cancel I/O or limit a commit already sent.
+          assertBudget();
+          return result;
         },
         {
           readConcern: { level: 'snapshot' },
@@ -121,7 +139,7 @@ export class SessionSerializationService implements OnModuleInit {
         throw error;
       throw new ServiceUnavailableException('Session coordination unavailable');
     } finally {
-      if (session) await session.endSession().catch(() => undefined);
+      if (session) await observedEndSession(session).catch(() => undefined);
     }
   }
 }

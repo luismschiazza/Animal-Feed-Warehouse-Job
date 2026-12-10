@@ -1072,7 +1072,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
         await memberships.create({
           organizationId: org,
           userId: target.account._id,
-          status: 'active',
+          status: MembershipStatus.ACTIVE,
           roles: [Role.CUSTOMER],
         });
       const targetA = await target.enter(a),
@@ -1129,7 +1129,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       await memberships.create({
         organizationId: a,
         userId: other.account._id,
-        status: 'active',
+        status: MembershipStatus.ACTIVE,
         roles: [Role.CUSTOMER],
       });
       const targetA = await other.enter(a),
@@ -1217,7 +1217,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
         await memberships.create({
           userId: target.account._id,
           organizationId: org,
-          status: 'active',
+          status: MembershipStatus.ACTIVE,
           roles: [Role.CUSTOMER],
         });
       const inA = await target.enter(a),
@@ -1286,7 +1286,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       await memberships.create({
         userId: account._id,
         organizationId: org,
-        status: 'active',
+        status: MembershipStatus.ACTIVE,
         roles,
       });
       return account.id;
@@ -1420,7 +1420,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       await memberships.create({
         userId: shared,
         organizationId: b,
-        status: 'active',
+        status: MembershipStatus.ACTIVE,
         roles: [Role.CASHIER],
       });
       const list = await http('get', '/users', tokenA).expect(200);

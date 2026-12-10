@@ -138,8 +138,19 @@ test('reviewed clean lock rejects semantic changes outside package records', () 
   const f = reviewedCheckout(withdrawnClean(afterExpiry)); f.lock.requires = !f.lock.requires;
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
 });
-test('previous reviewed lock is rejected even with simulated clean reports after the runtime fix', () => {
+function restoreLockPackages(lock, filename) {
+  const delta = read(path.join(dir, filename));
+  for (const key of delta.remove) delete lock.packages[key];
+  Object.assign(lock.packages, delta.restore);
+}
+test('previous reviewed locks are rejected even with simulated clean reports', () => {
   const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  restoreLockPackages(f.lock, 'pre-css-wasm-delta.json');
+  assert.equal(digest(f.lock), 'e829e5d15f00ff7388dd2daf808bf17d71711737bee4773de05e2a2fd5c97d8d');
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
+  restoreLockPackages(f.lock, 'pre-driver-8.24.10-delta.json');
+  assert.equal(digest(f.lock), 'dbac09e50ca152a7013c6275ffc014f45dbde3e0b8da68e297c81ce515a79459');
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
   f.lock.packages[''].dependencies.mongoose = '^8.24.7';
   Object.assign(f.lock.packages['node_modules/mongoose'], {
     version: '8.24.7',
@@ -167,6 +178,11 @@ test('reviewed lock rejects a development-only finding even with clean productio
   f.full.metadata.vulnerabilities.total = 1;
   f.exits.full = 1;
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: changed-development-scope/);
+});
+test('reviewed clean lock rejects findings in development with an inconsistent successful exit', () => {
+  const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  f.full = fixture().full;
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unexpected-full-audit-exit/);
 });
 test('reviewed clean lock cannot treat an active advisory as a clean withdrawal', () => {
   const f = reviewedCheckout(observed(fixture(), afterExpiry)); clean(f);

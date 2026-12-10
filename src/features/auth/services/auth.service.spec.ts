@@ -84,6 +84,7 @@ describe('AuthService', () => {
       { ip: '127.0.0.1' },
       undefined,
       expect.objectContaining({ id: account.id, roles: [Role.CUSTOMER] }),
+      expect.any(Function),
     );
     expect(organizations.requireActiveMembership).not.toHaveBeenCalled();
     expect(jwt.sign).toHaveBeenCalledWith({
@@ -109,11 +110,34 @@ describe('AuthService', () => {
       {},
       'org-A',
       expect.objectContaining({ organizationId: 'org-A', roles: [Role.MANAGER] }),
+      expect.any(Function),
     );
     expect(jwt.sign).toHaveBeenCalledWith(
       expect.objectContaining({ organizationId: 'org-A', roles: [Role.MANAGER] }),
     );
     expect(response.organization_id).toBe('org-A');
+  });
+  it('uses authority from the final admission attempt for claims', async () => {
+    const first = {},
+      second = {};
+    sessions.create.mockImplementationOnce(async (_user, _metadata, _org, _actor, verify) => {
+      await verify(first);
+      organizations.requireActiveMembership.mockResolvedValueOnce({
+        userId: account.id,
+        organizationId: 'org-A',
+        membershipId: 'member-A',
+        roles: [Role.CUSTOMER],
+      });
+      await verify(second);
+      return { sessionId: 'sid', refreshToken: 'refresh' };
+    });
+    await service.login(personal, {}, 'org-A');
+    expect(users.findOneById).toHaveBeenCalledWith(account.id, second);
+    expect(organizations.requireActiveMembership).toHaveBeenCalledWith(account.id, 'org-A', first);
+    expect(organizations.requireActiveMembership).toHaveBeenCalledWith(account.id, 'org-A', second);
+    expect(jwt.sign).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-A', roles: [Role.CUSTOMER] }),
+    );
   });
   it('does not create a session if the account was suspended after password validation', async () => {
     users.findOneById.mockResolvedValue({ ...account, status: AccountStatus.SUSPENDED });
