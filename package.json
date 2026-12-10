@@ -52,6 +52,7 @@
     "test:abac": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config ./test/jest-abac-integration.json --runInBand"
   },
   "dependencies": {
+    "@css-inline/css-inline-wasm": "0.27.0",
     "@faker-js/faker": "^10.6.0",
     "@nestjs/common": "^11.2.8",
     "@nestjs/config": "^4.0.4",
@@ -68,7 +69,6 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.2",
     "handlebars": "^4.7.10",
-    "inline-css": "^4.0.3",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "9.13.2",
     "nest-commander": "^3.20.1",

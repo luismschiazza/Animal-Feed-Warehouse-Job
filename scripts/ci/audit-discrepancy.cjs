@@ -11,7 +11,7 @@ const candidate = require('./audit-discrepancy-s2-proposal.json'); // PENDING, n
 const { selectProfile } = require('./audit-discrepancy-profiles.cjs');
 const { check, digest, sha, URLS } = require('./audit-official-sources.cjs');
 // Exact MongoDB 7.9.1 + minimatch 11.0.10 composition. Not eligible for historical dispositions.
-const REVIEWED_CLEAN_LOCK = 'e829e5d15f00ff7388dd2daf808bf17d71711737bee4773de05e2a2fd5c97d8d';
+const REVIEWED_CLEAN_LOCK = '2421da43f3c544485bdbbfc15aec13c4c5d292ad7c61f11fa3c3c1751b8d5a07';
 
 function payload() {
   const root = path.resolve(__dirname, '../..');

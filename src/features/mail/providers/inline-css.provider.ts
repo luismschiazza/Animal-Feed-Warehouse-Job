@@ -1,7 +1,10 @@
+import { initWasm, inline } from '@css-inline/css-inline-wasm';
 import { Injectable } from '@nestjs/common';
-import * as fs from 'fs';
-import * as inlineCss from 'inline-css';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import * as path from 'node:path';
+
+let rendererReady: Promise<unknown> | undefined;
 
 @Injectable()
 export class InlineCssProvider {
@@ -15,10 +18,15 @@ export class InlineCssProvider {
   }
 
   async apply(html: string): Promise<string> {
-    return (inlineCss as any)(html, {
-      url: '/',
+    // All renders share one initialization from the installed, lockfile-pinned asset.
+    rendererReady ??= initWasm(
+      readFile(require.resolve('@css-inline/css-inline-wasm/index_bg.wasm')),
+    );
+    await rendererReady;
+    return inline(html, {
       extraCss: this.cssContent,
-      removeStyleTags: false,
+      keepStyleTags: true,
+      loadRemoteStylesheets: false,
     });
   }
 }
