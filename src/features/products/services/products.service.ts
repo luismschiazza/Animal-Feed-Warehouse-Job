@@ -11,6 +11,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { ClientSession, Connection, Model, QueryFilter, Types } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { SecurityAuditService } from '@/common/audit/security-audit.service';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
@@ -18,7 +19,7 @@ import { ScopedResourcesService } from '@/common/authorization/scoped-resources.
 import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import { CreateProductDto } from '../dtos/validation/create-product.dto';
 import { ListProductsDto } from '../dtos/validation/list-products.dto';
-import { UpdateProductDto } from '../dtos/validation/update-product.dto';
+import { LEGACY_PRODUCT_REVISION, UpdateProductDto } from '../dtos/validation/update-product.dto';
 import { Product, verifyProductIndexes } from '../schemas/product.schema';
 
 const createFields = [
@@ -221,16 +222,32 @@ export class ProductsService {
 
   update(id: string, raw: UpdateProductDto, subject: PolicySubject) {
     return this.write(PolicyAction.UPDATE, subject, id, async (actor, session) => {
-      const data = this.data(UpdateProductDto, raw, updateFields);
-      if (!Object.keys(data).some((key) => data[key] !== undefined))
+      const { expectedRevision, ...data } = this.data(UpdateProductDto, raw, [
+        ...updateFields,
+        'expectedRevision',
+      ]);
+      if (!Object.values(data).some((value) => value !== undefined))
         throw new BadRequestException('Empty product update');
+      const scope = { ...this.scope(actor, id), accessState: 'active' as const };
       const product = await this.products.findOneAndUpdate(
-        { ...this.scope(actor, id), accessState: 'active' },
-        { $set: data },
+        {
+          ...scope,
+          ...(expectedRevision === undefined
+            ? {}
+            : {
+                revision:
+                  expectedRevision === LEGACY_PRODUCT_REVISION
+                    ? { $exists: false }
+                    : expectedRevision,
+              }),
+        },
+        { $set: { ...data, revision: randomUUID() } },
         { new: true, runValidators: true, session },
       );
-      if (!product) throw new ForbiddenException('Product access denied');
-      return product;
+      if (product) return product;
+      if (expectedRevision !== undefined && (await this.products.exists(scope).session(session)))
+        throw new ConflictException('Product revision is outdated');
+      throw new ForbiddenException('Product access denied');
     });
   }
 
@@ -238,7 +255,7 @@ export class ProductsService {
     return this.write(PolicyAction.DELETE, subject, id, async (actor, session) => {
       const product = await this.products.findOneAndUpdate(
         { ...this.scope(actor, id), accessState: 'active' },
-        { $set: { archivedAt: new Date() } },
+        { $set: { archivedAt: new Date(), revision: randomUUID() } },
         { new: true, runValidators: true, session },
       );
       if (!product) throw new ForbiddenException('Product access denied');

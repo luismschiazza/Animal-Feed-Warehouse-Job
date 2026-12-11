@@ -11,7 +11,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
-import { ApiCreatedResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
+import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
 import { RequirePolicies } from '@/common/authorization/policy.decorators';
 import { PolicyAction, PolicyResource } from '@/common/authorization/policy.types';
@@ -86,6 +86,7 @@ export class ProductsController {
   @Patch(':id')
   @RequirePolicies({ action: PolicyAction.UPDATE, resource: PolicyResource.PRODUCT })
   @ApiOkResponse({ type: ProductDto })
+  @ApiConflictResponse({ description: 'Product revision is outdated; reload before editing again' })
   async update(
     @Request() req,
     @Param('id', ValidateObjectIdPipe) id: string,
