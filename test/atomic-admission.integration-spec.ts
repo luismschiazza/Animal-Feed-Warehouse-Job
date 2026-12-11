@@ -56,6 +56,21 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
       ],
     }).compile();
     const connection = module.get<Connection>(getConnectionToken());
+    // Crash recovery intentionally expects the Mongo reaper to run within the existing
+    // admission window. A default 60 s fixture can leave a fence locked into later tests.
+    try {
+      const settings = await connection.db.admin().command({
+        getParameter: 1,
+        transactionLifetimeLimitSeconds: 1,
+      });
+      if (settings.transactionLifetimeLimitSeconds !== 5)
+        throw new Error(
+          'Atomic admission suite requires a disposable Mongo fixture with transactionLifetimeLimitSeconds=5',
+        );
+    } catch (error) {
+      await module.close();
+      throw error;
+    }
     for (const name of [
       'SecurityAuditRecord',
       'SessionRevocation',
