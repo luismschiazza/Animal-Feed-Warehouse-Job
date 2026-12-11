@@ -4,7 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { MongooseModule, getConnectionToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
 import * as bcrypt from 'bcryptjs';
-import { Connection, Model, Types } from 'mongoose';
+import { Connection, Model, Types, mongo } from 'mongoose';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,9 +34,29 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
     b: Types.ObjectId;
   const model = (name: string): Model<any> => db.models[name];
 
-  async function instance() {
-    const uri = process.env.SESSIONS_TEST_MONGO_URL;
-    if (!uri) throw new Error('Explicit disposable SESSIONS_TEST_MONGO_URL required');
+  async function verifyFixture(uri: string) {
+    // Mongoose can provision collections during compile(), before explicit setup.
+    const client = new mongo.MongoClient(uri, {
+      serverSelectionTimeoutMS: 5_000,
+      readPreference: 'primary',
+    });
+    try {
+      await client.connect();
+      const settings = await client.db('admin').command({
+        getParameter: 1,
+        transactionLifetimeLimitSeconds: 1,
+      });
+      // Crash recovery needs the reaper inside the existing admission window.
+      if (settings.transactionLifetimeLimitSeconds !== 5)
+        throw new Error(
+          'Atomic admission suite requires a disposable Mongo fixture with transactionLifetimeLimitSeconds=5',
+        );
+    } finally {
+      await client.close();
+    }
+  }
+
+  async function instance(uri: string) {
     const module = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({
@@ -56,21 +76,6 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
       ],
     }).compile();
     const connection = module.get<Connection>(getConnectionToken());
-    // Crash recovery intentionally expects the Mongo reaper to run within the existing
-    // admission window. A default 60 s fixture can leave a fence locked into later tests.
-    try {
-      const settings = await connection.db.admin().command({
-        getParameter: 1,
-        transactionLifetimeLimitSeconds: 1,
-      });
-      if (settings.transactionLifetimeLimitSeconds !== 5)
-        throw new Error(
-          'Atomic admission suite requires a disposable Mongo fixture with transactionLifetimeLimitSeconds=5',
-        );
-    } catch (error) {
-      await module.close();
-      throw error;
-    }
     for (const name of [
       'SecurityAuditRecord',
       'SessionRevocation',
@@ -102,7 +107,10 @@ describe('#17 atomic admission — two independent HTTP instances / real replica
     return app;
   }
   beforeAll(async () => {
-    apps = [await instance(), await instance()];
+    const uri = process.env.SESSIONS_TEST_MONGO_URL;
+    if (!uri) throw new Error('Explicit disposable SESSIONS_TEST_MONGO_URL required');
+    await verifyFixture(uri);
+    apps = [await instance(uri), await instance(uri)];
     db = apps[0].get(getConnectionToken());
   });
   beforeEach(async () => {
