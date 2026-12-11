@@ -37,9 +37,6 @@ import { ScopedResourcesModule } from '@/common/authorization/scoped-resources.m
 import { ScopedResourcesService } from '@/common/authorization/scoped-resources.service';
 import { AccountStatus } from '@/common/enums/account-status.enum';
 import { Role } from '@/common/enums/role.enum';
-import { AttendancesController } from '@/features/attendance/controllers/attendance.controller';
-import { AttendanceListener } from '@/features/attendance/listerners/attendance.listener';
-import { AttendancesService } from '@/features/attendance/services/attendance.service';
 import { AuthSessionsModule } from '@/features/auth/auth-sessions.module';
 import { AuthController } from '@/features/auth/controllers/auth.controller';
 import { SessionLimitConfigurationController } from '@/features/auth/controllers/session-limit-configuration.controller';
@@ -67,15 +64,6 @@ import { SessionRevocationsService } from '@/features/auth/services/session-revo
 import { SessionSerializationService } from '@/features/auth/services/session-serialization.service';
 import { JwtStrategy } from '@/features/auth/strategies/jwt.strategy';
 import { LocalStrategy } from '@/features/auth/strategies/local.strategy';
-import { DisciplinesController } from '@/features/disciplines/controllers/disciplines.controller';
-import { DisciplinesService } from '@/features/disciplines/services/disciplines.service';
-import { GradesController } from '@/features/grades/controllers/grades.controller';
-import { GradeListener } from '@/features/grades/listeners/grade.listener';
-import { GradesService } from '@/features/grades/services/grades.service';
-import { MailService } from '@/features/mail/services/mail.service';
-import { MeetingsController } from '@/features/meeting/controllers/meeting.controller';
-import { MeetingListener } from '@/features/meeting/listeners/meeting.listener';
-import { MeetingsService } from '@/features/meeting/services/meeting.service';
 import { OrganizationsModule } from '@/features/organizations/organizations.module';
 import {
   MembershipStatus,
@@ -192,10 +180,6 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
         OrganizationSessionsController,
         ProbeController,
         UsersController,
-        DisciplinesController,
-        GradesController,
-        AttendancesController,
-        MeetingsController,
       ],
       providers: [
         AuthService,
@@ -203,10 +187,6 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
         SessionManagementService,
         SessionLimitConfigurationService,
         UsersService,
-        DisciplinesService,
-        GradesService,
-        AttendancesService,
-        MeetingsService,
         LocalStrategy,
         JwtStrategy,
         PolicyEngine,
@@ -249,8 +229,6 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
   });
 
   beforeEach(async () => {
-    for (const name of ['Discipline', 'Grade', 'Attendance', 'Meeting'])
-      await connection.models[name].deleteMany({});
     await connection.models.SecurityAuditRecord.deleteMany({});
     await connection.models.SessionLimitRevision.deleteMany({});
     await sessionModel.deleteMany({});
@@ -771,9 +749,9 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       expect(await auditModel().countDocuments({ requestId: ids[0], result: 'allowed' })).toBe(1);
     });
 
-    it('fails closed on real MongoDB audit insert rejection, returning no login/refresh credentials or business write', async () => {
+    it('fails closed on real MongoDB audit insert rejection, returning no login/refresh credentials or user listing', async () => {
       const me = await login();
-      const org = await tenant('A', [Role.MANAGER]);
+      const org = await tenant('A', [Role.SYSTEM_ADMIN]);
       const manager = await login('Manager', org);
       await connection.db.command({
         collMod: 'security_audit_events',
@@ -793,12 +771,11 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
           expect(JSON.stringify(response.body)).not.toMatch(
             /access_token|refresh_token|mongodb|field_that/,
           );
-        await request(app.getHttpServer())
-          .post('/disciplines')
+        const listing = await request(app.getHttpServer())
+          .get('/users')
           .auth(manager.access_token, { type: 'bearer' })
-          .send({ name: 'Must not be written' })
           .expect(503);
-        expect(await connection.models.Discipline.countDocuments({})).toBe(0);
+        expect(listing.body).not.toHaveProperty('items');
       } finally {
         await connection.db.command({ collMod: 'security_audit_events', validator: {} });
       }
@@ -1259,13 +1236,7 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
   });
 
   describe('ABAC resources — real controllers/services and A/B IDOR', () => {
-    let a: string, b: string, tokenA: string, tokenB: string;
-    const cases = [
-      ['disciplines', 'Discipline', PolicyResource.LEGACY_DISCIPLINE],
-      ['grades', 'Grade', PolicyResource.LEGACY_GRADE],
-      ['attendances', 'Attendance', PolicyResource.LEGACY_ATTENDANCE],
-      ['meetings', 'Meeting', PolicyResource.LEGACY_MEETING],
-    ] as const;
+    let a: string, b: string, tokenA: string;
     const http = (
       method: 'get' | 'post' | 'patch' | 'delete',
       path: string,
@@ -1291,127 +1262,10 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       });
       return account.id;
     }
-    async function payload(path: string, token: string) {
-      if (path === 'disciplines') return { name: 'Isolated record' };
-      if (path === 'meetings')
-        return {
-          title: 'Isolated meeting',
-          description: 'Study',
-          start_at: '2030-01-01T10:00:00Z',
-          end_at: '2030-01-01T11:00:00Z',
-          participants: [userId],
-        };
-      const discipline = await http('post', '/disciplines', token, { name: 'Reference' }).expect(
-        201,
-      );
-      return path === 'grades'
-        ? { student: userId, discipline: discipline.body.id, value: 8, type: 'PROVA', term: 'BIM1' }
-        : {
-            student: userId,
-            discipline: discipline.body.id,
-            date: '2030-01-01',
-            status: 'PRESENT',
-          };
-    }
     beforeEach(async () => {
       a = await tenant('A', [Role.SYSTEM_ADMIN, Role.MANAGER]);
       b = await tenant('B', [Role.SYSTEM_ADMIN, Role.MANAGER]);
       tokenA = (await login('A', a)).access_token;
-      tokenB = (await login('B', b)).access_token;
-    });
-    it.each(cases)(
-      'scopes every CRUD for %s; foreign IDs/headers cannot read or write',
-      async (path, name) => {
-        const dtoA = await payload(path, tokenA),
-          dtoB = await payload(path, tokenB);
-        const first = await http('post', `/${path}`, tokenA, dtoA).expect(201);
-        const second = await http('post', `/${path}`, tokenB, dtoB).expect(201);
-        const idA = first.body.id,
-          idB = second.body.id;
-        expect(idA).toMatch(/^[a-f0-9]{24}$/);
-        expect(idB).toMatch(/^[a-f0-9]{24}$/);
-        if (path === 'grades' || path === 'attendances') {
-          expect(first.body.student).toBe(userId);
-          expect(first.body.discipline).toBe(dtoA.discipline);
-          expect(first.body.recordedBy).toBe(userId);
-        }
-        if (path === 'meetings') {
-          expect(first.body.participants).toEqual([userId]);
-          expect(first.body.createdBy).toBe(userId);
-        }
-        const stored = await connection.models[name].collection.findOne({
-          _id: new Types.ObjectId(idA),
-        });
-        expect(stored.organizationId.toString()).toBe(a);
-        expect(stored.ownerId.toString()).toBe(userId);
-        expect(stored.createdBy.toString()).toBe(userId);
-        const listed = await http('get', `/${path}`, tokenA).expect(200);
-        expect(listed.body.map((item) => item.id)).toContain(idA);
-        expect(listed.body.map((item) => item.id)).not.toContain(idB);
-        await http('get', `/${path}/${idA}`, tokenA).expect(200);
-        await http('get', `/${path}/${idB}`, tokenA).set('X-Organization-Id', b).expect(403);
-        await http('patch', `/${path}/${idB}`, tokenA, dtoB).expect(403);
-        await http('delete', `/${path}/${idB}`, tokenA).expect(403);
-        const patch =
-          path === 'disciplines'
-            ? { name: 'Updated' }
-            : path === 'grades'
-              ? { value: 9 }
-              : path === 'attendances'
-                ? { status: 'ABSENT' }
-                : { title: 'Updated' };
-        await http('patch', `/${path}/${idA}`, tokenA, patch).expect(200);
-        await http('delete', `/${path}/${idA}`, tokenA).expect(200);
-        expect(await connection.models[name].exists({ _id: idA })).toBeNull();
-        expect(await connection.models[name].exists({ _id: idB })).not.toBeNull();
-      },
-    );
-    it.each(cases)(
-      'denies locked writes, unscoped records and personal access for %s',
-      async (path, name) => {
-        const dto = await payload(path, tokenA);
-        const saved = await http('post', `/${path}`, tokenA, dto).expect(201);
-        await connection.models[name].collection.updateOne(
-          { _id: new Types.ObjectId(saved.body.id) },
-          { $set: { accessState: 'locked' } },
-        );
-        await http('get', `/${path}/${saved.body.id}`, tokenA).expect(200);
-        await http('patch', `/${path}/${saved.body.id}`, tokenA, dto).expect(403);
-        await http('delete', `/${path}/${saved.body.id}`, tokenA).expect(403);
-        const legacy = await connection.models[name].collection.insertOne({ ...dto });
-        await http('get', `/${path}/${legacy.insertedId}`, tokenA).expect(403);
-        const listed = await http('get', `/${path}`, tokenA).expect(200);
-        expect(listed.body.map((item) => item.id)).not.toContain(legacy.insertedId.toString());
-        const personal = (await login()).access_token;
-        await http('get', `/${path}`, personal).expect(403);
-        await http('post', `/${path}`, personal, dto).expect(403);
-      },
-    );
-    it.each(['grades', 'attendances'])(
-      'rejects cross-org student/discipline on %s creation and update',
-      async (path) => {
-        const external = await other('external', b);
-        const dto = await payload(path, tokenA);
-        const foreign = await http('post', '/disciplines', tokenB, { name: 'B-only' }).expect(201);
-        await http('post', `/${path}`, tokenA, { ...dto, student: external }).expect(403);
-        await http('post', `/${path}`, tokenA, { ...dto, discipline: foreign.body.id }).expect(403);
-        const own = await http('post', `/${path}`, tokenA, dto).expect(201);
-        await http('patch', `/${path}/${own.body.id}`, tokenA, { student: external }).expect(403);
-        await http('patch', `/${path}/${own.body.id}`, tokenA, {
-          discipline: foreign.body.id,
-        }).expect(403);
-      },
-    );
-    it('rejects cross-org meeting participants and scopes schedule conflicts', async () => {
-      const external = await other('external', b),
-        dto = await payload('meetings', tokenA);
-      await http('post', '/meetings', tokenA, { ...dto, participants: [external] }).expect(403);
-      const own = await http('post', '/meetings', tokenA, dto).expect(201);
-      await http('patch', `/meetings/${own.body.id}`, tokenA, { participants: [external] }).expect(
-        403,
-      );
-      await http('post', '/meetings', tokenA, dto).expect(400);
-      await http('post', '/meetings', tokenB, dto).expect(201);
     });
     it('scopes user administration and never changes/deletes shared global accounts', async () => {
       const onlyA = await other('only-a', a),
@@ -1433,106 +1287,30 @@ describe('Device sessions — real MongoDB and HTTP authentication', () => {
       await http('delete', `/users/${shared}`, tokenA).expect(403);
       expect((await users.findById(shared)).email).toBe('shared@example.com');
     });
-    it.each(['grades', 'attendances', 'meetings'])(
-      'isolates %s notifications, recipients and aggregates',
-      async (path) => {
-        const resources = app.get(ScopedResourcesService);
-        const mail = { send: jest.fn().mockResolvedValue(undefined) };
-        const mailer = mail as unknown as MailService;
-        const invoke =
-          path === 'grades'
-            ? new GradeListener(resources, mailer).handleGradeCreated.bind(
-                new GradeListener(resources, mailer),
-              )
-            : path === 'attendances'
-              ? new AttendanceListener(resources, mailer).handleAttendanceCreated.bind(
-                  new AttendanceListener(resources, mailer),
-                )
-              : new MeetingListener(resources, mailer).handleMeetingCreated.bind(
-                  new MeetingListener(resources, mailer),
-                );
-        const dto: Record<string, any> = await payload(path, tokenA);
-        if (path === 'attendances') dto.status = 'ABSENT';
-        const own = await http('post', `/${path}`, tokenA, dto).expect(201);
-        const subject = {
-          id: userId,
-          sessionId: (jwt.decode(tokenA) as { sid: string }).sid,
-          organizationId: a,
-          status: AccountStatus.ACTIVE,
-          roles: [Role.SYSTEM_ADMIN],
-        };
-        if (path === 'attendances') {
-          // These invalid raw B references would inflate a global attendance count to 80%.
-          await connection.models.Attendance.collection.insertMany(
-            Array.from({ length: 4 }, () => ({
-              organizationId: new Types.ObjectId(b),
-              ownerId: new Types.ObjectId(userId),
-              createdBy: new Types.ObjectId(userId),
-              accessState: 'active',
-              student: new Types.ObjectId(userId),
-              discipline: new Types.ObjectId(dto.discipline),
-              date: new Date(),
-              status: 'PRESENT',
-            })),
-          );
-        }
-        await invoke({ record: { id: own.body.id }, subject });
-        expect(mail.send).toHaveBeenCalledTimes(1);
-        const foreignDto = await payload(path, tokenB);
-        const foreign = await http('post', `/${path}`, tokenB, foreignDto).expect(201);
-        await expect(invoke({ record: { id: foreign.body.id }, subject })).rejects.toThrow();
-        expect(mail.send).toHaveBeenCalledTimes(1);
-        const external = await other('external', b);
-        const model =
-          path === 'grades' ? 'Grade' : path === 'attendances' ? 'Attendance' : 'Meeting';
-        await connection.models[model].collection.updateOne(
-          { _id: new Types.ObjectId(own.body.id) },
-          {
-            $set:
-              path === 'meetings'
-                ? { participants: [new Types.ObjectId(external)] }
-                : { student: new Types.ObjectId(external) },
-          },
-        );
-        await expect(invoke({ record: { id: own.body.id }, subject })).rejects.toThrow();
-        expect(mail.send).toHaveBeenCalledTimes(1);
-      },
-    );
-
-    it('revalidates roles in services, rejects forged metadata and honors session/account state', async () => {
-      const session = await login('direct', a);
+    it('revalidates current user read roles and suspended accounts in the service', async () => {
+      const s = await login('direct', a);
       const subject = {
         id: userId,
-        sessionId: session.session_id,
+        sessionId: s.session_id,
         organizationId: a,
         status: AccountStatus.ACTIVE,
         roles: [Role.SYSTEM_ADMIN],
       };
       const resources = app.get(ScopedResourcesService);
-      await expect(
-        resources.create(
-          PolicyResource.LEGACY_DISCIPLINE,
-          { name: 'Forged', organizationId: b },
-          subject,
-        ),
-      ).rejects.toThrow();
-      await http('post', '/disciplines', tokenA, {
-        name: 'Forged',
-        ownerId: new Types.ObjectId().toString(),
-      }).expect(400);
+      await expect(resources.list(PolicyResource.USER, subject)).resolves.toEqual([]);
       await memberships.updateOne(
         { organizationId: a, userId },
         { $set: { roles: [Role.CUSTOMER] } },
       );
-      await http('get', '/disciplines', tokenA).expect(403);
-      await expect(resources.list(PolicyResource.LEGACY_DISCIPLINE, subject)).rejects.toThrow();
+      await http('get', '/users', tokenA).expect(403);
+      await expect(resources.list(PolicyResource.USER, subject)).rejects.toThrow();
       await memberships.updateOne(
         { organizationId: a, userId },
-        { $set: { roles: [Role.MANAGER] } },
+        { $set: { roles: [Role.SYSTEM_ADMIN] } },
       );
       await users.updateOne({ _id: userId }, { $set: { status: AccountStatus.SUSPENDED } });
-      await expect(resources.list(PolicyResource.LEGACY_DISCIPLINE, subject)).rejects.toThrow();
-      await http('get', '/disciplines', tokenA).expect(401);
+      await expect(resources.list(PolicyResource.USER, subject)).rejects.toThrow();
+      await http('get', '/users', tokenA).expect(401);
     });
   });
 

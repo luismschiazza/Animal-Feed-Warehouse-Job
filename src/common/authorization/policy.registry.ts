@@ -19,13 +19,6 @@ const administrativeActions = [
   PolicyAction.UPDATE,
   PolicyAction.DELETE,
 ] as const;
-const legacyResources = [
-  PolicyResource.LEGACY_DISCIPLINE,
-  PolicyResource.LEGACY_ATTENDANCE,
-  PolicyResource.LEGACY_GRADE,
-  PolicyResource.LEGACY_MEETING,
-] as const;
-
 // Central, server-controlled registry. No wildcard, role inheritance or admin bypass.
 export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
   ...administrativeActions.map((action) => ({
@@ -146,15 +139,4 @@ export const POLICY_DEFINITIONS: readonly PolicyDefinition[] = [
     roles: [Role.SYSTEM_ADMIN],
     condition: scopedResource,
   })),
-  ...legacyResources.flatMap((resource) =>
-    administrativeActions.map((action) => ({
-      resource,
-      action,
-      roles: [Role.SYSTEM_ADMIN, Role.MANAGER],
-      condition: (context) =>
-        scopedResource(context) &&
-        (![PolicyAction.UPDATE, PolicyAction.DELETE].includes(action) ||
-          context.resource.accessState === 'active'),
-    })),
-  ),
 ];

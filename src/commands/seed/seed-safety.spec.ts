@@ -1,8 +1,3 @@
-import { AttendancesSeeder } from '@/features/attendance/seeders/attendance.seeder';
-import { DisciplinesSeeder } from '@/features/disciplines/seeders/disciplines.seeder';
-import { GradesSeeder } from '@/features/grades/seeders/grades.seeder';
-import { MailSeed } from '@/features/mail/seeds/mail.seed';
-import { MeetingsSeeder } from '@/features/meeting/seeders/meetings.seeder';
 import { UsersSeeder } from '@/features/users/seeders/users.seeder';
 import { SeedCommand } from '../seed.command';
 import { SeedService } from './services/seed.service';
@@ -21,14 +16,7 @@ jest.mock('@faker-js/faker', () => ({
 }));
 
 describe('Legacy seed safety — no database or mail dependencies', () => {
-  it.each([
-    UsersSeeder,
-    DisciplinesSeeder,
-    AttendancesSeeder,
-    GradesSeeder,
-    MeetingsSeeder,
-    MailSeed,
-  ])(
+  it.each([UsersSeeder])(
     'rejects the individual %p provider BEFORE accessing Mongo, factories or SMTP',
     async (Provider) => {
       const dependency = new Proxy(
@@ -45,14 +33,10 @@ describe('Legacy seed safety — no database or mail dependencies', () => {
   it('rejects the CLI command instead of silently succeeding', async () => {
     await expect(new SeedCommand().run()).rejects.toThrow('disabled');
   });
-  it.each([
-    'seedUsers',
-    'seedDisciplines',
-    'seedAttendances',
-    'seedMeeting',
-    'seedGrade',
-    'seedMailer',
-  ] as const)('rejects direct %s calls in every environment', async (method) => {
-    await expect(new SeedService()[method]()).rejects.toThrow('disabled');
-  });
+  it.each(['seedUsers'] as const)(
+    'rejects direct %s calls in every environment',
+    async (method) => {
+      await expect(new SeedService()[method]()).rejects.toThrow('disabled');
+    },
+  );
 });
