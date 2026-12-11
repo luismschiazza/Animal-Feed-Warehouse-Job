@@ -167,7 +167,6 @@ export class ProductsService {
             ownerId: new Types.ObjectId(actor.id),
             createdBy: new Types.ObjectId(actor.id),
             accessState: 'active',
-            revision: randomUUID(),
           },
         ],
         { session },

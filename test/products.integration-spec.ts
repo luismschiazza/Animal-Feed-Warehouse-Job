@@ -1391,8 +1391,8 @@ describe('Store products — real HTTP, original authentication and two Mongo po
   it('reads legacy revision from item and both list paths and advances it on a legacy PATCH', async () => {
     const p = await post();
     expect(p.status).toBe(201);
-    expect(p.body.revision).toEqual(expect.any(String));
-    await model('Product').updateOne({ _id: p.body.id }, { $unset: { revision: 1 } });
+    expect(p.body.revision).toBe('legacy');
+    expect(await model('Product').findById(p.body.id).lean()).not.toHaveProperty('revision');
     expect((await get(p.body.id)).body.revision).toBe('legacy');
     for (const query of ['', '?sku=racao-cao-15kg']) {
       const page = await http()
@@ -1427,7 +1427,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       expect((await patch(id, { expectedRevision: value, priceCents: 9 })).status).toBe(400);
     for (const data of [{ revision, priceCents: 9 }, { expectedRevision: revision }])
       expect((await patch(id, data)).status).toBe(400);
-    for (const expectedRevision of [revision, 'legacy']) {
+    for (const expectedRevision of [revision, randomUUID()]) {
       const foreign = await patch(id, { expectedRevision, priceCents: 9 }, tokenB);
       expect(foreign.status).toBe(403);
       expect(foreign.body).not.toHaveProperty('revision');
@@ -1436,11 +1436,10 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       { userId: uid, organizationId: a },
       { $set: { roles: ['CUSTOMER'] } },
     );
-    expect((await patch(id, { expectedRevision: 'legacy', priceCents: 9 })).status).toBe(403);
-    expect(await model('Product').findById(id).lean()).toMatchObject({
-      revision,
-      priceCents: 18990,
-    });
+    expect((await patch(id, { expectedRevision: randomUUID(), priceCents: 9 })).status).toBe(403);
+    const stored = await model('Product').findById(id).lean();
+    expect(stored).not.toHaveProperty('revision');
+    expect(stored.priceCents).toBe(18990);
   });
 
   it.each([

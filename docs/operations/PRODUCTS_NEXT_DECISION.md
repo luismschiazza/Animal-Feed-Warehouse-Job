@@ -2,7 +2,7 @@
 
 Quando duas pessoas abrem o mesmo produto, a segunda a salvar não deve sobrescrever sem aviso os dados mais recentes. A autorização só permite essa proteção para quem já pode editar aquele produto; revisão não é credencial.
 
-1. Ao carregar o formulário, guarde a `revision` da resposta de leitura do produto (item ou lista). É uma string opaca daquele produto, não um timestamp. Produtos históricos ainda não editados podem ter `"legacy"` como revisão, sem backfill.
+1. Ao carregar o formulário, guarde a `revision` da resposta de leitura do produto (item ou lista). É uma string opaca daquele produto, não um timestamp. Produtos sem revisão persistida, inclusive os recém-criados, usam `"legacy"` até a primeira edição; sem backfill nem mudança no documento gravado pela criação.
 2. Ao salvar, envie a revisão da leitura junto com os campos editados. Exemplo: `PATCH /api/products/{id}` com `{"expectedRevision":"legacy","priceCents":19990}`. Não envie `revision` no corpo. Continua obrigatório enviar pelo menos um campo do catálogo.
 3. `200`: o catálogo e o registro de sucesso confirmaram na mesma transação; use a nova `revision` retornada. `409` com `Product revision is outdated`: nenhuma alteração desta tentativa foi aplicada. Preserve o rascunho local, recarregue e mostre o estado atual para a pessoa decidir. Não reenvie automaticamente com a nova revisão. A resposta não contém o produto ou a revisão atual. `400` para revisão inválida; negativas de acesso mantêm o contrato anterior. `503` não informa conflito nem garante rollback (por exemplo, se faltar confirmação do commit); releia antes de decidir qualquer nova tentativa.
 
