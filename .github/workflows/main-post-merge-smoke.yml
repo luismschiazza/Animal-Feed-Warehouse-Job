@@ -1,0 +1,36 @@
+name: Main post-merge smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/main-post-merge-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  main-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record the exact checkout
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'event=%s\ncommit=%s\ntree=%s\n' \
+            "$GITHUB_EVENT_NAME" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build with the existing pinned toolchain
+        run: docker build --no-cache --target development -t afw-main-smoke .
+      - name: Compile and run unit tests without network access
+        run: |
+          docker run --rm --network none afw-main-smoke sh -ec '
+            npm run build
+            npm test -- --runInBand
+          '
