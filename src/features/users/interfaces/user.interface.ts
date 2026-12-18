@@ -3,6 +3,7 @@ import { AccountStatus } from '@/common/enums/account-status.enum';
 import { Role } from '@/common/enums/role.enum';
 
 export interface User extends Document {
+  readonly id: string;
   readonly name: string;
   readonly email: string;
   readonly password: string;

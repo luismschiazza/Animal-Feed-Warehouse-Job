@@ -66,8 +66,10 @@ export class UsersService {
       .exec();
   }
 
-  async findOneById(id: string): Promise<User | null> {
-    return this.userModel.findById(id).select('+roles').exec();
+  async findOneById(id: string, session?: ClientSession): Promise<User | null> {
+    const query = this.userModel.findById(id).select('+roles');
+    if (session) query.session(session);
+    return query.exec();
   }
 
   // Internal authentication only; never expose this document through a controller.

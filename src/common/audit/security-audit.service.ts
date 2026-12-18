@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, PipelineStage, Types } from 'mongoose';
+import { observeDatabaseWork } from '@/common/bootstrap/database-work';
 import { isSessionId } from '@/features/auth/tokens/refresh-token';
 import { PolicyAction, PolicyResource } from '../authorization/policy.types';
 import { Role } from '../enums/role.enum';
@@ -21,6 +22,7 @@ export type AuditActor = {
   organizationId?: string;
   roles?: Role[];
   membershipId?: string;
+  loginFinalAuditExpected?: true;
   replacementFlowId?: string;
   replacementRecoveryRequestId?: string;
   replacementRecoveryVersion?: number;
@@ -69,6 +71,15 @@ export class SecurityAuditService implements OnModuleInit {
       ],
       organizationId: oid(actor?.organizationId),
       sessionId: isSessionId(actor?.sessionId) ? actor.sessionId : null,
+      loginFinalAuditExpected:
+        event === AuditEvent.SESSION_ADMISSION &&
+        result === 'allowed' &&
+        phase === 'service' &&
+        session &&
+        actor?.loginFinalAuditExpected === true &&
+        isSessionId(actor.sessionId)
+          ? (true as const)
+          : undefined,
       replacementFlowId: isSessionId(actor?.replacementFlowId)
         ? actor.replacementFlowId
         : undefined,
@@ -93,8 +104,13 @@ export class SecurityAuditService implements OnModuleInit {
       reason: result === 'allowed' ? 'accepted' : result === 'denied' ? 'rejected' : 'unavailable',
     };
     try {
-      if (session) await this.records.create([row], { session });
-      else await this.records.create([row], { writeConcern: { w: 'majority', j: true } });
+      if (session) {
+        await observeDatabaseWork('audit_staged', () => this.records.create([row], { session }));
+      } else {
+        // Model.create forwards writeConcern to save at runtime; CreateOptions omits it in v9.
+        const options = { ordered: true, writeConcern: { w: 'majority', j: true } };
+        await observeDatabaseWork('audit_write', () => this.records.create([row], options));
+      }
     } catch {
       // External alert signal when the database cannot record its own failure.
       this.logger.error('security_audit_write_failed');

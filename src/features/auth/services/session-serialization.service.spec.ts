@@ -27,7 +27,7 @@ describe('Session serialization — driver contracts, not concurrency proof', ()
     expect(f.model.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ _id: 'animal-feed-warehouse' }),
       [{ $set: { sequence: { $add: ['$sequence', 1] }, serverNow: '$$NOW' } }],
-      expect.objectContaining({ session: f.tx, new: true, maxTimeMS: 5000 }),
+      expect.objectContaining({ session: f.tx, new: true, maxTimeMS: 5000, updatePipeline: true }),
     );
     expect(work).toHaveBeenCalledWith(f.tx, expect.any(Date), 1);
     expect(f.tx.withTransaction).toHaveBeenCalledWith(
@@ -41,6 +41,44 @@ describe('Session serialization — driver contracts, not concurrency proof', ()
     );
     expect(f.tx.endSession).toHaveBeenCalledTimes(1);
   });
+  it.each(['before fence', 'after fence', 'after work', 'before transient retry'] as const)(
+    'stops at the shared monotonic budget %s, without returning a body for commit',
+    async (phase) => {
+      jest.useFakeTimers();
+      try {
+        const f = fixture();
+        const expire = () => jest.advanceTimersByTime(SESSION_TRANSACTION_TIMEOUT_MS);
+        const work = jest.fn(async () => {
+          if (phase === 'after work') expire();
+          return 42;
+        });
+        const commitEligible = jest.fn();
+        f.tx.withTransaction.mockImplementation(async (callback) => {
+          if (phase === 'before fence') expire();
+          if (phase === 'before transient retry') {
+            const transient = new Error('fixture transient');
+            f.exec.mockRejectedValueOnce(transient);
+            await expect(callback()).rejects.toBe(transient);
+            expire();
+          }
+          commitEligible(await callback());
+        });
+        if (phase === 'after fence') {
+          f.exec.mockImplementationOnce(async () => {
+            expire();
+            return { sequence: 1, serverNow: new Date() };
+          });
+        }
+        await expect(f.service.run(work)).rejects.toBeInstanceOf(ServiceUnavailableException);
+        expect(f.model.findOneAndUpdate).toHaveBeenCalledTimes(phase === 'before fence' ? 0 : 1);
+        expect(work).toHaveBeenCalledTimes(phase === 'after work' ? 1 : 0);
+        expect(commitEligible).not.toHaveBeenCalled();
+        expect(f.tx.endSession).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
   it.each([
     null,
     { sequence: 1.5, serverNow: new Date() },

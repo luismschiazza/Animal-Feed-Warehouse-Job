@@ -30,9 +30,10 @@ async function main() {
       if (sequencedSession || sequencedRule)
         throw new Error('Existing ordered state requires manual recovery');
       try {
+        const options = { ordered: true, writeConcern: { w: 'majority', j: true } };
         await model.create(
           [{ _id: SESSION_LIMIT_APPLICATION, sequence: 0, serverNow: hello.localTime }],
-          { writeConcern: { w: 'majority', j: true } },
+          options,
         );
       } catch (error) {
         if ((error as { code?: number }).code !== 11000) throw error;

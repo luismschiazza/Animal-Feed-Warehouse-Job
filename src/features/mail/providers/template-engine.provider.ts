@@ -30,7 +30,7 @@ export class TemplateEngineProvider {
       }
 
       const filePath = path.join(sharedDir, file);
-      const name = path.basename(file, '.hbs'); // ex school-layout
+      const name = path.basename(file, '.hbs');
 
       const content = fs.readFileSync(filePath, 'utf-8');
       handlebars.registerPartial(name, content);

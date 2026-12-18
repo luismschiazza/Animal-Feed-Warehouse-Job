@@ -12,6 +12,7 @@ import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { SecurityAuditService } from '@/common/audit/security-audit.service';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
 import { ScopedResourcesService } from '@/common/authorization/scoped-resources.service';
+import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import { Role } from '@/common/enums/role.enum';
 import { digest, intentKey, validated } from '../stock-receipts/stock-receipt.dto';
 import {
@@ -111,7 +112,8 @@ export class StockTraceService {
         // The only duplicate recovery is a fresh authorized read of the exact immutable key.
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            return await session.withTransaction(
+            return await observedTransaction(
+              session,
               async () => {
                 ({ actor } = await this.auth.authorize(resource, action, subject));
                 return work(actor, session);
@@ -129,7 +131,7 @@ export class StockTraceService {
           }
         }
       } finally {
-        await session.endSession();
+        await observedEndSession(session);
       }
     } catch (err) {
       const result = err instanceof HttpException ? err : unavailable();

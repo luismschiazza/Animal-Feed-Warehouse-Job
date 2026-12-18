@@ -2,7 +2,6 @@ import { METHOD_METADATA } from '@nestjs/common/constants';
 import { Reflector } from '@nestjs/core';
 import { AppController } from '@/app/controllers/app.controller';
 import { AuditController } from '@/common/audit/audit.controller';
-import { AttendancesController } from '@/features/attendance/controllers/attendance.controller';
 import { AuthController } from '@/features/auth/controllers/auth.controller';
 import { SessionLimitConfigurationController } from '@/features/auth/controllers/session-limit-configuration.controller';
 import { SessionReplacementController } from '@/features/auth/controllers/session-replacement.controller';
@@ -10,9 +9,6 @@ import {
   OrganizationSessionsController,
   SessionsController,
 } from '@/features/auth/controllers/sessions.controller';
-import { DisciplinesController } from '@/features/disciplines/controllers/disciplines.controller';
-import { GradesController } from '@/features/grades/controllers/grades.controller';
-import { MeetingsController } from '@/features/meeting/controllers/meeting.controller';
 import { ProductsController } from '@/features/products/controllers/products.controller';
 import { StockLocationsController } from '@/features/stock-locations/stock-locations.module';
 import { StockReceiptsController } from '@/features/stock-receipts/stock-receipts.module';
@@ -35,10 +31,6 @@ const controllers = [
   SessionsController,
   OrganizationSessionsController,
   UsersController,
-  AttendancesController,
-  DisciplinesController,
-  GradesController,
-  MeetingsController,
 ];
 const reflector = new Reflector();
 const publicAllowlist = new Set([

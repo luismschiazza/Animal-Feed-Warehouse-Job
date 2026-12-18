@@ -10,11 +10,12 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { ClientSession, Connection, Model, Types } from 'mongoose';
+import { ClientSession, Connection, Model, QueryFilter, Types } from 'mongoose';
 import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { SecurityAuditService } from '@/common/audit/security-audit.service';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
 import { ScopedResourcesService } from '@/common/authorization/scoped-resources.service';
+import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import { CreateProductDto } from '../dtos/validation/create-product.dto';
 import { ListProductsDto } from '../dtos/validation/list-products.dto';
 import { UpdateProductDto } from '../dtos/validation/update-product.dto';
@@ -61,7 +62,7 @@ export class ProductsService {
     return data;
   }
 
-  private scope(actor: PolicySubject, id?: string) {
+  private scope(actor: PolicySubject, id?: string): QueryFilter<Product> {
     if (id !== undefined && !/^[a-f0-9]{24}$/i.test(id))
       throw new BadRequestException('Invalid product ID');
     return {
@@ -114,7 +115,8 @@ export class ProductsService {
       await verifyProductIndexes(this.products); // deliberate operator DDL only; never cache missing/dropped index
       const session = await this.connection.startSession();
       try {
-        return await session.withTransaction(
+        return await observedTransaction(
+          session,
           async () => {
             // Revalidate on every driver callback retry, not just at route/first attempt.
             const { actor } = await this.resources.authorize(
@@ -145,7 +147,7 @@ export class ProductsService {
           },
         );
       } finally {
-        await session.endSession();
+        await observedEndSession(session);
       }
     });
   }

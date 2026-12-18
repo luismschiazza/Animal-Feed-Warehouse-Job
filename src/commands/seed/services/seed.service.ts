@@ -13,27 +13,8 @@ export class SeedService {
     throw new Error('Legacy demonstration seeds are disabled; use reviewed operator provisioning');
   }
 
-  async seedDisciplines(_limit?: number): Promise<void> {
-    void _limit;
-    this.disabled();
-  }
   async seedUsers(_limit?: number): Promise<void> {
     void _limit;
-    this.disabled();
-  }
-  async seedAttendances(_limit?: number): Promise<void> {
-    void _limit;
-    this.disabled();
-  }
-  async seedMeeting(_limit?: number): Promise<void> {
-    void _limit;
-    this.disabled();
-  }
-  async seedGrade(_limit?: number): Promise<void> {
-    void _limit;
-    this.disabled();
-  }
-  async seedMailer(): Promise<void> {
     this.disabled();
   }
 }

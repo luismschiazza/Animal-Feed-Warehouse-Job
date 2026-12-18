@@ -221,7 +221,7 @@ export class SessionRevocationsService implements OnModuleInit {
   private async append(rule: Partial<SessionRevocation>, actor?: RevocationActor) {
     if (actor && !isSessionId(actor.sessionId))
       throw new UnauthorizedException('Invalid revocation context');
-    const record = {
+    const record: Partial<SessionRevocation> = {
       ...rule,
       occurredAt: new Date(),
       requestId: this.context.get().requestId,

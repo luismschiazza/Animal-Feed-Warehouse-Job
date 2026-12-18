@@ -17,8 +17,8 @@ try {
     const {TemplateEngineProvider} = require('./dist/features/mail/providers/template-engine.provider.js');
     const {InlineCssProvider} = require('./dist/features/mail/providers/inline-css.provider.js');
     const engine = new TemplateEngineProvider(new InlineCssProvider());
-    engine.render('grades/grade-released.hbs', {studentName:'Offline test',disciplineName:'Fixture',gradeValue:8})
-      .then(html => {assert.ok(html.includes('<'));assert.ok(html.length > 100); assert.match(html, /style="[^"]*background-color/); console.log('PASS dist-only template and REAL CSS rendering; no DB/SMTP');})
+    engine.render('shared/notification.hbs', {userName:'Offline test <fixture>',subject:'Warehouse fixture',message:'CSS rendering check'})
+      .then(html => {assert.ok(html.includes('Offline test &lt;fixture&gt;'));assert.ok(html.length > 100); assert.match(html, /style="[^"]*background-color/); console.log('PASS dist-only template and REAL CSS rendering; no DB/SMTP');})
       .catch(error => {console.error('FAIL dist-only template rendering:', error.message);process.exitCode=1;});
   `;
   execFileSync(process.execPath, ['-e', child], {

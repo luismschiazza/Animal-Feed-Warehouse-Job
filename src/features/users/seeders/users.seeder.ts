@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import * as bcrypt from 'bcryptjs';
 import { Model } from 'mongoose';
 import { rejectLegacySeed } from '@/commands/seed/services/seed.service';
+import { Role } from '@/common/enums/role.enum';
 import { UserFactory } from '../factories/user.factory';
 import { User } from '../interfaces/user.interface';
 
@@ -28,7 +29,7 @@ export class UsersSeeder {
         name: 'Wildcard User',
         email: wildcardUserEmail,
         password: await bcrypt.hash(wildcardUserPassword, 10),
-        roles: ['SYSTEM_ADMIN'],
+        roles: [Role.SYSTEM_ADMIN],
         createdAt: new Date(),
         updatedAt: new Date(),
       });

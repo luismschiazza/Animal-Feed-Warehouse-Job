@@ -5,6 +5,8 @@ import { Role } from '@/common/enums/role.enum';
 
 @Schema()
 export class User extends Document {
+  declare readonly id: string;
+
   @Prop({ required: true, trim: true })
   name: string;
 
@@ -51,11 +53,11 @@ UserSchema.set('toJSON', {
   virtuals: true,
   versionKey: false,
   transform: (_, ret) => {
-    ret.id = ret._id?.toString();
+    const id = ret._id?.toString();
     delete ret._id;
     delete ret.password;
     delete ret.rememberToken;
     delete ret.refreshTokenHash;
-    return ret;
+    return { ...ret, id };
   },
 });

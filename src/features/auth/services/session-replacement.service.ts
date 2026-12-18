@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { ClientSession, Model, PipelineStage, Types } from 'mongoose';
+import { ClientSession, Model, PipelineStage, QueryFilter, Types } from 'mongoose';
 import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { AuditActor, SecurityAuditService } from '@/common/audit/security-audit.service';
 import { AuthSession } from '../schemas/auth-session.schema';
@@ -377,7 +377,7 @@ export class SessionReplacementService {
       )
         throw this.invalid();
       await this.ready();
-      const filter = {
+      const filter: QueryFilter<SessionReplacement> = {
         _id: flowId,
         applicationId: SESSION_LIMIT_APPLICATION,
         userId: new Types.ObjectId(user.id),

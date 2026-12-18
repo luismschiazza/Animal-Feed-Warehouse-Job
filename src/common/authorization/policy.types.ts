@@ -28,10 +28,6 @@ export enum PolicyResource {
   SESSION = 'session',
   ORGANIZATION_SESSION = 'organization_session',
   SESSION_LIMIT_CONFIGURATION = 'session_limit_configuration',
-  LEGACY_DISCIPLINE = 'legacy_discipline',
-  LEGACY_ATTENDANCE = 'legacy_attendance',
-  LEGACY_GRADE = 'legacy_grade',
-  LEGACY_MEETING = 'legacy_meeting',
 }
 
 export interface PolicyRequirement {

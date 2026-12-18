@@ -119,6 +119,18 @@ async function main() {
       Authorization: `Bearer ${corporateBody.payload.access_token}`,
       'Content-Type': 'application/json',
     };
+    for (const [route, model] of [
+      ['disciplines', 'Discipline'],
+      ['attendances', 'Attendance'],
+      ['grades', 'Grade'],
+      ['meetings', 'Meeting'],
+    ]) {
+      if (
+        connection.models[model] ||
+        (await fetch(`${base}/api/${route}`, { headers: configHeaders })).status !== 404
+      )
+        throw new Error(`Retired feature still wired: ${route}`);
+    }
     const initial = await fetch(configPath, { headers: configHeaders });
     if (
       initial.status !== 200 ||
@@ -138,7 +150,7 @@ async function main() {
     if ((await connection.models.SessionLimitRevision.countDocuments()) !== 1)
       throw new Error('Root config receipt missing');
     console.info(
-      'PASS real AppModule smoke: login, audit, tenant denial, prefix/envelope and versioned session configuration.',
+      'PASS real AppModule smoke: login, audit, tenant denial, retired routes/models absent, prefix/envelope and versioned session configuration.',
     );
   } finally {
     if (connection.name === database) await connection.dropDatabase();

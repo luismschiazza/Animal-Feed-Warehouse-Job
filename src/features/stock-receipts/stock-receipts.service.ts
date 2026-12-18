@@ -13,6 +13,7 @@ import { AuditEvent } from '@/common/audit/security-audit.schema';
 import { SecurityAuditService } from '@/common/audit/security-audit.service';
 import { PolicyAction, PolicyResource, PolicySubject } from '@/common/authorization/policy.types';
 import { ScopedResourcesService } from '@/common/authorization/scoped-resources.service';
+import { observedEndSession, observedTransaction } from '@/common/bootstrap/database-work';
 import {
   MAX_LOCAL_BALANCE,
   ReceiveStockDto,
@@ -138,7 +139,8 @@ export class StockReceiptsService {
         recordedAt = new Date();
       const session = await this.connection.startSession();
       try {
-        const row = await session.withTransaction(
+        const row = await observedTransaction(
+          session,
           async () => {
             const { actor } = await this.resources.authorize(receiptResource, create, subject);
             const current = this.intent(actor, rawKeyHash);
@@ -173,7 +175,7 @@ export class StockReceiptsService {
         if (error?.code !== 11000) throw error;
         // A uniqueness error is not itself evidence that this intent committed.
       } finally {
-        await session.endSession();
+        await observedEndSession(session);
       }
       const { actor: fresh } = await this.resources.authorize(receiptResource, create, subject);
       const committed = await this.confirmed(this.intent(fresh, rawKeyHash));

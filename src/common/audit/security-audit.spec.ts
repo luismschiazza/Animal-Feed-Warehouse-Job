@@ -41,7 +41,7 @@ describe('Security audit — boundaries and redaction', () => {
       } as typeof actor),
     );
     const [[row], options] = db.create.mock.calls[0];
-    expect(options).toEqual({ writeConcern: { w: 'majority', j: true } });
+    expect(options).toEqual({ ordered: true, writeConcern: { w: 'majority', j: true } });
     expect(row.actorUserId).toEqual(new Types.ObjectId(actor.id));
     expect(row.requestId).toMatch(/^[a-f0-9-]{36}$/);
     expect(row).toMatchObject({ method: 'POST', ip: '127.0.0.1', roles: [Role.SYSTEM_ADMIN] });

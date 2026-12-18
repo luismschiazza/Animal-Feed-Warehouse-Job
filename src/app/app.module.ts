@@ -10,11 +10,7 @@ import { AuthorizationModule } from '@/common/authorization/authorization.module
 import { ValidateObjectIdPipe } from '@/common/pipes/validate-object-id.pipe';
 import { shouldSkipThrottle } from '@/common/throttling/throttler.config';
 import { validateEnvironment } from '@/config/environment.validation';
-import { AttendanceModule } from '@/features/attendance/attendance.module';
 import { AuthModule } from '@/features/auth/auth.module';
-import { DisciplinesModule } from '@/features/disciplines/disciplines.module';
-import { GradesModule } from '@/features/grades/grades.module';
-import { MeetingsModule } from '@/features/meeting/meeting.module';
 import { ProductsModule } from '@/features/products/products.module';
 import { StockLocationsModule } from '@/features/stock-locations/stock-locations.module';
 import { StockReceiptsModule } from '@/features/stock-receipts/stock-receipts.module';
@@ -44,15 +40,11 @@ import { AppService } from './services/app.service';
     DatabaseModule,
     AuthModule,
     AuthorizationModule,
-    DisciplinesModule,
-    AttendanceModule,
-    MeetingsModule,
     UsersModule,
     ProductsModule,
     StockLocationsModule,
     StockReceiptsModule,
     StockTraceModule,
-    GradesModule,
     SeedModule,
   ],
   controllers: [AppController, HealthController],

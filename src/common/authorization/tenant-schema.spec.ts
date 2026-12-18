@@ -1,16 +1,8 @@
 import { Mongoose } from 'mongoose';
-import { AttendanceSchema } from '@/features/attendance/schemas/attendance.schema';
-import { DisciplineSchema } from '@/features/disciplines/schemas/discipline.schema';
-import { GradeSchema } from '@/features/grades/schemas/grade.schema';
-import { MeetingSchema } from '@/features/meeting/schemas/meeting.schema';
+import { ProductSchema } from '@/features/products/schemas/product.schema';
 
 describe('Tenant resource schemas', () => {
-  it.each([
-    ['Attendance', AttendanceSchema],
-    ['Discipline', DisciplineSchema],
-    ['Grade', GradeSchema],
-    ['Meeting', MeetingSchema],
-  ] as const)(
+  it.each([['Product', ProductSchema]] as const)(
     '%s requires immutable BSON organization/owner/creator and bounded lifecycle',
     (name, schema) => {
       for (const field of ['organizationId', 'ownerId', 'createdBy']) {
