@@ -47,6 +47,7 @@ export class Product {
   })
   status: ProductStatus;
   @Prop({ type: Date, default: null }) archivedAt: Date | null;
+  @Prop({ type: String }) revision?: string;
   // Internal transactional write guard; never part of product input or response.
   @Prop({ type: Types.ObjectId, select: false }) lastStockReceiptId?: Types.ObjectId;
 }
