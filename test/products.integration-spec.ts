@@ -1404,15 +1404,19 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     const first = await patch(p.body.id, { expectedRevision: 'legacy', priceCents: 20000 });
     expect(first.status).toBe(200);
     expect(first.body.revision).not.toBe('legacy');
-    expect((await patch(p.body.id, { expectedRevision: 'legacy', priceCents: 21000 })).status).toBe(
-      409,
-    );
+    const staleLegacy = await patch(p.body.id, { expectedRevision: 'legacy', priceCents: 21000 });
+    expect(staleLegacy.status).toBe(409);
+    expect(staleLegacy.body.code).toBe('PRODUCT_STALE_REVISION');
     const legacyClient = await patch(p.body.id, { priceCents: 22000 });
     expect(legacyClient.status).toBe(200);
+    expect(legacyClient.body).toMatchObject({ id: p.body.id, sku: p.body.sku, priceCents: 22000 });
     expect(legacyClient.body.revision).not.toBe(first.body.revision);
-    expect(
-      (await patch(p.body.id, { expectedRevision: first.body.revision, priceCents: 23000 })).status,
-    ).toBe(409);
+    const stale = await patch(p.body.id, {
+      expectedRevision: first.body.revision,
+      priceCents: 23000,
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body).toEqual(staleLegacy.body);
     expect((await get(p.body.id)).body).toMatchObject({
       revision: legacyClient.body.revision,
       priceCents: 22000,
@@ -1427,10 +1431,14 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       expect((await patch(id, { expectedRevision: value, priceCents: 9 })).status).toBe(400);
     for (const data of [{ revision, priceCents: 9 }, { expectedRevision: revision }])
       expect((await patch(id, data)).status).toBe(400);
+    const foreign = await patch(id, { priceCents: 9 }, tokenB);
+    expect(foreign.status).toBe(403);
     for (const expectedRevision of [revision, randomUUID()]) {
-      const foreign = await patch(id, { expectedRevision, priceCents: 9 }, tokenB);
-      expect(foreign.status).toBe(403);
-      expect(foreign.body).not.toHaveProperty('revision');
+      const denied = await patch(id, { expectedRevision, priceCents: 9 }, tokenB);
+      expect(denied.status).toBe(403);
+      expect(denied.body).toEqual(foreign.body);
+      expect(denied.body).not.toHaveProperty('revision');
+      expect(denied.body).not.toHaveProperty('code');
     }
     await model('OrganizationMembership').updateOne(
       { userId: uid, organizationId: a },
@@ -1625,8 +1633,15 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       }),
     ).toBe(1);
     const duplicate = await post(product({ sku: 'SAME-SKU' }));
-    expect(duplicate.status).toBe(409);
-    expect(JSON.stringify(duplicate.body)).not.toMatch(/E11000|keyValue|products_test_/);
+    for (const conflict of [responses.find((r) => r.status === 409), duplicate]) {
+      expect(conflict.status).toBe(409);
+      expect(conflict.body).toEqual({
+        statusCode: 409,
+        message: 'SKU already exists in this organization',
+        error: 'Conflict',
+        code: 'PRODUCT_DUPLICATE_SKU',
+      });
+    }
     expect(
       await model('SecurityAuditRecord').countDocuments({
         event: AuditEvent.PRODUCT,
@@ -1664,7 +1679,12 @@ describe('Store products — real HTTP, original authentication and two Mongo po
         const p = await post();
         expect(p.status).toBe(201);
         id = p.body.id;
-        revision = p.body.revision;
+        if (operation === 'conditional-update') {
+          const seed = await patch(id, { expectedRevision: p.body.revision, priceCents: 19900 });
+          expect(seed.status).toBe(200);
+          revision = seed.body.revision;
+          expect(revision).not.toBe(p.body.revision);
+        }
       }
       const update = { priceCents: 1, name: 'Nome editado' };
       const attempt = () => {
@@ -1786,6 +1806,17 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     async (operation) => {
       const p = await post();
       expect(p.status).toBe(201);
+      const conditional = operation === 'conditional-update';
+      let revision: string;
+      if (conditional) {
+        const seed = await patch(p.body.id, {
+          expectedRevision: p.body.revision,
+          priceCents: 19900,
+        });
+        expect(seed.status).toBe(200);
+        revision = seed.body.revision;
+        expect(revision).not.toBe(p.body.revision);
+      }
       // Barrier after both live authorizations, before either starts its product write.
       let arrived = 0,
         release: () => void;
@@ -1807,8 +1838,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
         });
       });
       try {
-        const conditional = operation === 'conditional-update';
-        const precondition = conditional ? { expectedRevision: p.body.revision } : {};
+        const precondition = conditional ? { expectedRevision: revision } : {};
         const first = { priceCents: 21000, name: 'Primeira edição', ...precondition };
         const second = { priceCents: 22000, brand: 'Outra marca', ...precondition };
         const responses = await Promise.all([
@@ -1828,23 +1858,41 @@ describe('Store products — real HTTP, original authentication and two Mongo po
           expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
           const [winner, loser] =
             responses[0].status === 200 ? responses : responses.slice().reverse();
-          expect(loser.body.message).toBe('Product revision is outdated');
-          expect(loser.body).not.toHaveProperty('revision');
-          expect(winner.body.revision).not.toBe(p.body.revision);
+          expect(loser.body).toEqual({
+            statusCode: 409,
+            message: 'Product revision is outdated',
+            error: 'Conflict',
+            code: 'PRODUCT_STALE_REVISION',
+          });
+          expect(winner.body.revision).not.toBe(revision);
+          expect(winner.body.priceCents).toBe(
+            winner === responses[0] ? first.priceCents : second.priceCents,
+          );
           expect(row.toObject()).toMatchObject({
             priceCents: winner.body.priceCents,
             revision: winner.body.revision,
             name: winner === responses[0] ? first.name : p.body.name,
             brand: winner === responses[1] ? second.brand : p.body.brand,
           });
-          expect(
-            await model('SecurityAuditRecord').countDocuments({
+          const requestIds = [winner.headers['x-request-id'], loser.headers['x-request-id']];
+          expect(requestIds[0]).toEqual(expect.any(String));
+          expect(requestIds[1]).toEqual(expect.any(String));
+          expect(requestIds[0]).not.toBe(requestIds[1]);
+          const outcomes = await model('SecurityAuditRecord')
+            .find({
               event: AuditEvent.PRODUCT,
+              phase: 'service',
               action: 'update',
-              result: 'denied',
               targetId: p.body.id,
-            }),
-          ).toBe(1);
+              requestId: { $in: requestIds },
+            })
+            .select({ _id: 0, requestId: 1, result: 1 })
+            .sort({ result: 1 })
+            .lean();
+          expect(outcomes).toEqual([
+            { requestId: requestIds[0], result: 'allowed' },
+            { requestId: requestIds[1], result: 'denied' },
+          ]);
         } else {
           expect(responses[1].status).toBe(200);
           expect([200, 403]).toContain(responses[0].status);
@@ -1858,7 +1906,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
             result: 'allowed',
             action: { $in: ['update', 'delete'] },
           }),
-        ).toBe(responses.filter((r) => r.status === 200).length);
+        ).toBe(responses.filter((r) => r.status === 200).length + (conditional ? 1 : 0));
       } finally {
         for (const spy of spies) spy.mockRestore();
       }

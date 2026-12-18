@@ -46,6 +46,9 @@ export class ProductsController {
   @Post()
   @RequirePolicies({ action: PolicyAction.CREATE, resource: PolicyResource.PRODUCT })
   @ApiCreatedResponse({ type: ProductDto })
+  @ApiConflictResponse({
+    description: 'SKU already exists in this organization (PRODUCT_DUPLICATE_SKU)',
+  })
   async create(@Request() req, @Body() dto: CreateProductDto) {
     return this.view(await this.products.create(dto, req.user));
   }
@@ -86,7 +89,10 @@ export class ProductsController {
   @Patch(':id')
   @RequirePolicies({ action: PolicyAction.UPDATE, resource: PolicyResource.PRODUCT })
   @ApiOkResponse({ type: ProductDto })
-  @ApiConflictResponse({ description: 'Product revision is outdated; reload before editing again' })
+  @ApiConflictResponse({
+    description:
+      'Product revision is outdated (PRODUCT_STALE_REVISION); reload before editing again',
+  })
   async update(
     @Request() req,
     @Param('id', ValidateObjectIdPipe) id: string,

@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
@@ -35,6 +36,19 @@ const createFields = [
   'status',
 ];
 const updateFields = createFields.filter((field) => !['sku', 'saleUnit'].includes(field));
+const productConflictMessages = {
+  PRODUCT_DUPLICATE_SKU: 'SKU already exists in this organization',
+  PRODUCT_STALE_REVISION: 'Product revision is outdated',
+} as const;
+
+function productConflict(code: keyof typeof productConflictMessages) {
+  return new ConflictException({
+    statusCode: HttpStatus.CONFLICT,
+    message: productConflictMessages[code],
+    error: 'Conflict',
+    code,
+  });
+}
 
 @Injectable()
 export class ProductsService {
@@ -93,7 +107,7 @@ export class ProductsService {
         error instanceof HttpException
           ? error
           : error?.code === 11000
-            ? new ConflictException('SKU already exists in this organization')
+            ? productConflict('PRODUCT_DUPLICATE_SKU')
             : error?.name === 'ValidationError'
               ? new BadRequestException('Invalid product data')
               : new ServiceUnavailableException('Product operation unavailable');
@@ -246,7 +260,7 @@ export class ProductsService {
       );
       if (product) return product;
       if (expectedRevision !== undefined && (await this.products.exists(scope).session(session)))
-        throw new ConflictException('Product revision is outdated');
+        throw productConflict('PRODUCT_STALE_REVISION');
       throw new ForbiddenException('Product access denied');
     });
   }
