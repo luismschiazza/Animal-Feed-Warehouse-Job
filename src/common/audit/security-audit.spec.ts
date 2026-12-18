@@ -148,7 +148,7 @@ describe('Security audit — boundaries and redaction', () => {
       );
       await expect(
         mail.send({ to: 'private@example.invalid', subject: 'private subject', template: 'test' }),
-      ).rejects.toThrow('Email delivery failed');
+      ).rejects.toThrow('SMTP submission not confirmed');
       expect(JSON.stringify([logs.mock.calls, errors.mock.calls])).not.toMatch(
         /private|SMTP secret/,
       );

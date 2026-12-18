@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SendMailOptions } from '../interfaces/send-mail-options.interface';
+import { isMailAddress, isMailConfigText } from '../mail-config';
 import { GmailProvider } from '../providers/gmail.provider';
 import { TemplateEngineProvider } from '../providers/template-engine.provider';
 
@@ -13,30 +14,26 @@ export class MailService {
   ) {}
 
   async send(options: SendMailOptions): Promise<void> {
+    const { MAIL_FROM: name, MAIL_FROM_MAIL: address } = process.env;
+    if (!isMailConfigText(name) || !isMailAddress(address))
+      throw new Error('Mail sender configuration invalid');
     const transporter = this.gmailProvider.getTransporter();
-
     const html = await this.templateEngine.render(options.template, options.context ?? {});
 
-    const fromName = process.env.MAIL_FROM;
-    const fromEmail = process.env.MAIL_FROM_MAIL;
-
-    if (!fromName || !fromEmail) {
-      this.logger.error('MAIL_FROM or MAIL_FROM_MAIL not set in environment variables');
-      throw new Error('Missing email environment variables');
-    }
-
     try {
-      await transporter.sendMail({
-        from: `"${fromName}" <${fromEmail}>`,
+      const result = await transporter.sendMail({
+        from: { name, address },
         to: options.to,
         subject: options.subject,
         html,
       });
-
-      this.logger.log('Email delivery completed');
+      if (!result.accepted?.length) throw new Error('No SMTP acceptance reported');
+      if (result.rejected?.length) this.logger.warn('SMTP accepted only some recipients');
+      else this.logger.log('SMTP accepted submission');
     } catch {
-      this.logger.error('Email delivery failed');
-      throw new Error('Email delivery failed');
+      // Loss of the final response is not proof of non-delivery; do not retry here.
+      this.logger.error('SMTP submission not confirmed');
+      throw new Error('SMTP submission not confirmed');
     }
   }
 }
