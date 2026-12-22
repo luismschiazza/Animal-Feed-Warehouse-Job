@@ -6,46 +6,33 @@ import { InlineCssProvider } from './inline-css.provider';
 
 @Injectable()
 export class TemplateEngineProvider {
-  private readonly templatesBasePath: string;
+  private compiled?: handlebars.TemplateDelegate;
 
-  constructor(private inlineCss: InlineCssProvider) {
-    // Works from TypeScript locally and from dist in the minimal production image.
-    this.templatesBasePath = path.join(__dirname, '..', 'templates');
+  constructor(private readonly inlineCss: InlineCssProvider) {}
 
-    this.registerSharedPartials();
-  }
-
-  private registerSharedPartials() {
-    const sharedDir = path.join(this.templatesBasePath, 'shared');
-
-    if (!fs.existsSync(sharedDir)) {
-      return;
-    }
-
-    const files = fs.readdirSync(sharedDir);
-
-    for (const file of files) {
-      if (!file.endsWith('.hbs')) {
-        continue;
-      }
-
-      const filePath = path.join(sharedDir, file);
-      const name = path.basename(file, '.hbs');
-
-      const content = fs.readFileSync(filePath, 'utf-8');
-      handlebars.registerPartial(name, content);
+  private compileNotification(): handlebars.TemplateDelegate {
+    // Fixed packaged assets, resolved equally from source and dist. Do not use a
+    // caller-supplied filename or register partials in the global runtime.
+    const root = path.join(__dirname, '..', 'templates', 'shared');
+    const engine = handlebars.create();
+    try {
+      engine.registerPartial(
+        'mail-layout',
+        fs.readFileSync(path.join(root, 'mail-layout.hbs'), 'utf8'),
+      );
+      return engine.compile(fs.readFileSync(path.join(root, 'notification.hbs'), 'utf8'));
+    } catch {
+      throw new Error('Mail template assets unavailable');
     }
   }
 
-  async render(templateRelativePath: string, context: Record<string, any> = {}): Promise<string> {
-    const templatePath = path.join(this.templatesBasePath, templateRelativePath);
-
-    if (!fs.existsSync(templatePath)) {
-      throw new Error(`Template not found: ${templatePath}`);
-    }
-
-    const file = fs.readFileSync(templatePath, 'utf-8');
-    const compiled = handlebars.compile(file);
+  async render(
+    templateRelativePath: string,
+    context: Record<string, unknown> = {},
+  ): Promise<string> {
+    if (templateRelativePath !== 'shared/notification.hbs')
+      throw new Error('Unknown mail template');
+    const compiled = (this.compiled ??= this.compileNotification());
 
     const defaultContext = {
       year: new Date().getFullYear(),
