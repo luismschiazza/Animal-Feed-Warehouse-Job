@@ -11,7 +11,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
-import { ApiCreatedResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
+import { ApiConflictResponse, ApiCreatedResponse, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
 import { plainToInstance } from 'class-transformer';
 import { RequirePolicies } from '@/common/authorization/policy.decorators';
 import { PolicyAction, PolicyResource } from '@/common/authorization/policy.types';
@@ -46,6 +46,9 @@ export class ProductsController {
   @Post()
   @RequirePolicies({ action: PolicyAction.CREATE, resource: PolicyResource.PRODUCT })
   @ApiCreatedResponse({ type: ProductDto })
+  @ApiConflictResponse({
+    description: 'SKU already exists in this organization (PRODUCT_DUPLICATE_SKU)',
+  })
   async create(@Request() req, @Body() dto: CreateProductDto) {
     return this.view(await this.products.create(dto, req.user));
   }
@@ -86,6 +89,10 @@ export class ProductsController {
   @Patch(':id')
   @RequirePolicies({ action: PolicyAction.UPDATE, resource: PolicyResource.PRODUCT })
   @ApiOkResponse({ type: ProductDto })
+  @ApiConflictResponse({
+    description:
+      'Product revision is outdated (PRODUCT_STALE_REVISION); reload before editing again',
+  })
   async update(
     @Request() req,
     @Param('id', ValidateObjectIdPipe) id: string,
