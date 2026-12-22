@@ -22,6 +22,7 @@ import {
   localCivilDay,
   traceNow,
 } from './civil-validity';
+import { StockTraceLabMail, requireStockTraceLabMail } from './stock-trace-lab-mail';
 import {
   ConfigureExpiryZoneDto,
   RegularizeReceiptDto,
@@ -84,6 +85,7 @@ export class StockTraceService {
     @InjectConnection() private readonly conn: Connection,
     private readonly auth: ScopedResourcesService,
     private readonly audit: SecurityAuditService,
+    private readonly labMail: StockTraceLabMail,
   ) {}
 
   private get store() {
@@ -477,6 +479,99 @@ export class StockTraceService {
     });
   }
 
+  private async recordNoticeAttempt(
+    actor: PolicySubject,
+    session: ClientSession,
+    notice: Notice,
+    _id: string,
+    fingerprint: string,
+    result: NoticeAttempt['result'],
+  ) {
+    const organizationId = oid(actor.organizationId);
+    const changed = await this.store.updateOne(
+      {
+        _id: notice._id,
+        organizationId,
+        kind: 'notice',
+        state: notice.state,
+        attemptIds: notice.attemptIds,
+      },
+      { $set: { state: result }, $push: { attemptIds: _id } },
+      { session },
+    );
+    if (changed.modifiedCount !== 1) throw conflict();
+    await this.store.insertOne(
+      {
+        _id,
+        organizationId,
+        actorId: oid(actor.id),
+        at: new Date(),
+        kind: 'attempt',
+        noticeId: notice._id,
+        fingerprint,
+        result,
+      },
+      { session },
+    );
+    await this.auditWrite(actor, STOCK_TRACE_REVIEW, _id, session);
+  }
+
+  async submitLab(subject: PolicySubject, id: string) {
+    requireStockTraceLabMail();
+    const noticeId = validId(id);
+    const claimId = key('lab-claim', noticeId);
+    const claim = await this.transaction(
+      subject,
+      STOCK_TRACE_REVIEW,
+      CREATE,
+      async (actor, session) => {
+        const organizationId = oid(actor.organizationId);
+        const notice = await this.store.findOne<Notice>(
+          {
+            _id: noticeId,
+            organizationId,
+            kind: 'notice',
+            ...(actor.roles.includes(Role.MANAGER) ? {} : { recipientId: oid(actor.id) }),
+          },
+          { session },
+        );
+        if (!notice) throw missing();
+        if (notice.state !== 'pending' || notice.attemptIds.length !== 0) throw conflict();
+        const eligible =
+          (await this.owners(organizationId, session, notice.recipientId)).length > 0;
+        const state = eligible ? 'lab_claimed' : 'ineligible';
+        await this.recordNoticeAttempt(actor, session, notice, claimId, key(state), state);
+        return eligible
+          ? { ...notice, state: 'lab_claimed' as const, attemptIds: [claimId], claimedBy: actor.id }
+          : null;
+      },
+    );
+    if (!claim) return { result: 'ineligible' as const };
+
+    // Only the invocation that confirmed the claim can reach this call. Never place it
+    // in a driver transaction callback, and never retry a claim left behind by a crash.
+    let result: 'accepted_simulated' | 'submission_unconfirmed';
+    try {
+      await this.labMail.submit();
+      result = 'accepted_simulated';
+    } catch {
+      result = 'submission_unconfirmed';
+    }
+    return this.transaction(subject, STOCK_TRACE_REVIEW, CREATE, async (actor, session) => {
+      if (!claim.organizationId.equals(oid(actor.organizationId)) || actor.id !== claim.claimedBy)
+        throw missing();
+      await this.recordNoticeAttempt(
+        actor,
+        session,
+        claim,
+        key('lab-result', claimId),
+        key(result),
+        result,
+      );
+      return { result };
+    });
+  }
+
   simulate(subject: PolicySubject, id: string, raw: unknown, token: unknown) {
     return this.transaction(subject, STOCK_TRACE_REVIEW, CREATE, async (actor, session) => {
       const noticeId = validId(id),
@@ -512,32 +607,7 @@ export class StockTraceService {
           : notice.attemptIds.length + 1 >= MAX_ATTEMPTS
             ? 'final_failure'
             : 'failed';
-      const changed = await this.store.updateOne(
-        {
-          _id: noticeId,
-          organizationId,
-          kind: 'notice',
-          state: notice.state,
-          attemptIds: notice.attemptIds,
-        },
-        { $set: { state }, $push: { attemptIds: _id } },
-        { session },
-      );
-      if (changed.modifiedCount !== 1) throw conflict();
-      await this.store.insertOne(
-        {
-          _id,
-          organizationId,
-          actorId,
-          at: new Date(),
-          kind: 'attempt',
-          noticeId,
-          fingerprint,
-          result: state,
-        },
-        { session },
-      );
-      await this.auditWrite(actor, STOCK_TRACE_REVIEW, _id, session);
+      await this.recordNoticeAttempt(actor, session, notice, _id, fingerprint, state);
       return { result: state };
     });
   }
