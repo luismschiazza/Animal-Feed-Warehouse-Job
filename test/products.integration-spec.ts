@@ -25,6 +25,7 @@ import { StockLocationsService } from '@/features/stock-locations/stock-location
 import { StockReceiptsModule } from '@/features/stock-receipts/stock-receipts.module';
 import { StockReceiptsService } from '@/features/stock-receipts/stock-receipts.service';
 import * as civilValidity from '@/features/stock-trace/civil-validity';
+import { StockTraceLabMail } from '@/features/stock-trace/stock-trace-lab-mail';
 import { StockTraceModule } from '@/features/stock-trace/stock-trace.module';
 import { TRACE_COLLECTION, traceCollection } from '@/features/stock-trace/stock-trace.store';
 
@@ -239,6 +240,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     const previous = {
       receipts: process.env.STOCK_RECEIPTS_SYNTHETIC,
       trace: process.env.STOCK_TRACE_SYNTHETIC,
+      lab: process.env.STOCK_TRACE_MAIL_LAB,
     };
     const declaration = { lot: '123-AB', expiry: '2099-02-28' };
     const verified = { ...declaration, reason: 'Checked label and synthetic source document' };
@@ -257,6 +259,8 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       send(`/receipts/${id}/regularize`, dto, token, key, pool);
     const notify = (id: string, result: string, key = randomUUID(), pool = 0) =>
       send(`/notices/${id}/simulate`, { result }, tokenA, key, pool);
+    const labSubmit = (id: string, token = tokenA, pool = 0) =>
+      http(pool).post(`${base}/notices/${id}/submit-lab`).auth(token, { type: 'bearer' });
 
     async function stock(token = tokenA) {
       const p = await post(product(), token);
@@ -306,6 +310,7 @@ describe('Store products — real HTTP, original authentication and two Mongo po
     beforeEach(async () => {
       process.env.STOCK_RECEIPTS_SYNTHETIC = 'true';
       process.env.STOCK_TRACE_SYNTHETIC = 'true';
+      delete process.env.STOCK_TRACE_MAIL_LAB;
       await operator().deleteMany({});
     });
     afterEach(() => {
@@ -313,6 +318,8 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       else process.env.STOCK_RECEIPTS_SYNTHETIC = previous.receipts;
       if (previous.trace === undefined) delete process.env.STOCK_TRACE_SYNTHETIC;
       else process.env.STOCK_TRACE_SYNTHETIC = previous.trace;
+      if (previous.lab === undefined) delete process.env.STOCK_TRACE_MAIL_LAB;
+      else process.env.STOCK_TRACE_MAIL_LAB = previous.lab;
     });
 
     it('limits immutable zone configuration to current owners, with audited concurrent replay', async () => {
@@ -577,9 +584,20 @@ describe('Store products — real HTTP, original authentication and two Mongo po
           await db.db.command({ collMod: collection, validator: {}, validationLevel: 'strict' });
         }
       }
-      expect((await review(id, tokenA, key)).status).toBe(200);
-      expect(await operator().countDocuments({ kind: 'notice' })).toBe(1);
+      const committed = await review(id, tokenA, key);
+      expect(committed.status).toBe(200);
+      expect(
+        await operator().countDocuments({ kind: 'notice', state: 'pending', organizationId: a }),
+      ).toBe(1);
       expect(await operator().countDocuments({ kind: 'regularization' })).toBe(1);
+      expect(
+        await model('SecurityAuditRecord').countDocuments({
+          event: AuditEvent.STOCK_TRACE,
+          result: 'allowed',
+          phase: 'service',
+          targetId: committed.body.id.slice(0, 24),
+        }),
+      ).toBe(1);
     });
 
     it('rechecks manager authority at transaction entry after a previously authorized request', async () => {
@@ -648,6 +666,194 @@ describe('Store products — real HTTP, original authentication and two Mongo po
       expect(attempts.map((attempt) => attempt.result)).toEqual(['failed', 'accepted_simulated']);
       expect(await operator().countDocuments({ kind: 'attempt' })).toBe(3);
       expect(await operator().countDocuments({ kind: 'regularization' })).toBe(1);
+    });
+
+    async function labFixture() {
+      await seedZone();
+      const own = await member(Role.ORGANIZATION_OWNER);
+      const other = await member(Role.ORGANIZATION_OWNER, [a, b]);
+      await member(Role.ORGANIZATION_OWNER, [b]);
+      const receipt = await receive(await stock());
+      expect(receipt.status).toBe(200);
+      expect((await review(receipt.body.id)).status).toBe(200);
+      const notices = (await inspect(receipt.body.id)).body.notices;
+      expect(notices.map((n) => n.recipientId).sort()).toEqual([own.id, other.id].sort());
+      return {
+        own,
+        other,
+        noticeId: notices.find((n) => n.recipientId === own.id).id as string,
+        staleId: notices.find((n) => n.recipientId === other.id).id as string,
+      };
+    }
+
+    it('lab mail refuses disabled, production, foreign, and stale recipients', async () => {
+      const { other, noticeId, staleId } = await labFixture();
+      const transport = jest.spyOn(StockTraceLabMail.prototype, 'submit');
+      const env = process.env.NODE_ENV;
+      try {
+        expect((await labSubmit(noticeId)).status).toBe(404);
+        process.env.STOCK_TRACE_MAIL_LAB = 'true';
+        for (const flag of ['STOCK_RECEIPTS_SYNTHETIC', 'STOCK_TRACE_SYNTHETIC']) {
+          delete process.env[flag];
+          expect((await labSubmit(noticeId)).status).toBe(404);
+          process.env[flag] = 'true';
+        }
+        process.env.NODE_ENV = 'production';
+        expect((await labSubmit(noticeId)).status).toBe(404);
+        process.env.NODE_ENV = 'test';
+        const foreign = await labSubmit(noticeId, other.tokens[1]);
+        expect(foreign.status).toBe(404);
+        expect(foreign.body).toEqual((await labSubmit('0'.repeat(64), other.tokens[1])).body);
+        expect((await labSubmit(noticeId, other.tokens[0])).status).toBe(404);
+        await model('OrganizationMembership').updateOne(
+          { organizationId: a, userId: other.id },
+          { $set: { status: 'revoked' } },
+        );
+        expect((await labSubmit(staleId)).body).toEqual({ result: 'ineligible' });
+        expect(await operator().findOne({ _id: staleId })).toMatchObject({ state: 'ineligible' });
+        expect(await operator().findOne({ _id: noticeId })).toMatchObject({
+          state: 'pending',
+          attemptIds: [],
+        });
+        expect(transport).not.toHaveBeenCalled();
+      } finally {
+        if (env === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = env;
+        transport.mockRestore();
+      }
+    });
+
+    it('lab mail commits a single claim before the fake and refuses replay after an app restart', async () => {
+      process.env.STOCK_TRACE_MAIL_LAB = 'true';
+      const { noticeId } = await labFixture();
+      let entered!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const paused = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const real = StockTraceLabMail.prototype.submit;
+      const transport = jest
+        .spyOn(StockTraceLabMail.prototype, 'submit')
+        .mockImplementationOnce(async function (this: StockTraceLabMail) {
+          entered();
+          await paused;
+          return real.call(this);
+        });
+      const first = labSubmit(noticeId).then((response) => response);
+      try {
+        await Promise.race([
+          started,
+          first.then(() => {
+            throw new Error('Lab claim did not reach fake');
+          }),
+        ]);
+        // A separate pool can observe the committed claim while the fake is suspended.
+        expect(await operator().findOne({ _id: noticeId })).toMatchObject({ state: 'lab_claimed' });
+        expect((await labSubmit(noticeId, tokenA, 1)).status).toBe(409);
+        expect((await notify(noticeId, 'acceptance', randomUUID(), 1)).status).toBe(409);
+        release();
+        const response = await first;
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual({ result: 'accepted_simulated' });
+        const notice = await operator().findOne({ _id: noticeId, kind: 'notice' });
+        expect(notice).toMatchObject({ state: 'accepted_simulated' });
+        if (notice?.kind !== 'notice') throw new Error('Missing persisted notice');
+        expect(notice.attemptIds).toHaveLength(2);
+        expect(
+          await operator().countDocuments({
+            kind: 'attempt',
+            noticeId,
+            result: 'accepted_simulated',
+          }),
+        ).toBe(1);
+        expect(
+          await model('SecurityAuditRecord').countDocuments({
+            event: AuditEvent.STOCK_TRACE,
+            result: 'allowed',
+            phase: 'service',
+            targetId: { $in: notice.attemptIds.map((attempt) => attempt.slice(0, 24)) },
+          }),
+        ).toBe(2);
+        await apps[1].close();
+        apps[1] = await instance();
+        expect((await labSubmit(noticeId, tokenA, 1)).status).toBe(409);
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+        await first;
+        transport.mockRestore();
+      }
+    });
+
+    it('lab mail persists a sanitized failure without resubmission', async () => {
+      process.env.STOCK_TRACE_MAIL_LAB = 'true';
+      const { noticeId } = await labFixture();
+      const transport = jest
+        .spyOn(StockTraceLabMail.prototype, 'submit')
+        .mockRejectedValueOnce(new Error('synthetic transport detail not for persistence'));
+      try {
+        const response = await labSubmit(noticeId);
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual({ result: 'submission_unconfirmed' });
+        const attempts = await operator().find({ kind: 'attempt', noticeId }).toArray();
+        expect(attempts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ result: 'lab_claimed' }),
+            expect.objectContaining({ result: 'submission_unconfirmed' }),
+          ]),
+        );
+        expect(attempts).toHaveLength(2);
+        expect(JSON.stringify(attempts)).not.toContain('synthetic transport detail');
+        expect((await labSubmit(noticeId, tokenA, 1)).status).toBe(409);
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        transport.mockRestore();
+      }
+    });
+
+    it('lab mail requires a committed audited claim and cannot replay when finalization fails', async () => {
+      process.env.STOCK_TRACE_MAIL_LAB = 'true';
+      const { noticeId } = await labFixture();
+      const transport = jest.spyOn(StockTraceLabMail.prototype, 'submit');
+      const auditCollection = 'security_audit_events';
+      await db.db.command({
+        collMod: auditCollection,
+        validator: { $nor: [{ event: AuditEvent.STOCK_TRACE, result: 'allowed' }] },
+        validationLevel: 'strict',
+      });
+      try {
+        expect((await labSubmit(noticeId)).status).toBe(503);
+        expect(await operator().findOne({ _id: noticeId })).toMatchObject({
+          state: 'pending',
+          attemptIds: [],
+        });
+        expect(await operator().countDocuments({ kind: 'attempt', noticeId })).toBe(0);
+        expect(transport).not.toHaveBeenCalled();
+      } finally {
+        await db.db.command({ collMod: auditCollection, validator: {}, validationLevel: 'strict' });
+      }
+      await db.db.command({
+        collMod: TRACE_COLLECTION,
+        validator: { state: { $ne: 'accepted_simulated' } },
+        validationLevel: 'strict',
+      });
+      try {
+        expect((await labSubmit(noticeId)).status).toBe(503);
+        expect(await operator().findOne({ _id: noticeId })).toMatchObject({ state: 'lab_claimed' });
+        expect(await operator().countDocuments({ kind: 'attempt', noticeId })).toBe(1);
+        expect((await labSubmit(noticeId, tokenA, 1)).status).toBe(409);
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        transport.mockRestore();
+        await db.db.command({
+          collMod: TRACE_COLLECTION,
+          validator: {},
+          validationLevel: 'strict',
+        });
+      }
     });
   });
 

@@ -61,6 +61,14 @@ export class StockTraceController {
     return this.trace.inspect(req.user, id);
   }
 
+  @Post('notices/:id/submit-lab')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @RequirePolicies({ resource: STOCK_TRACE_REVIEW, action: CREATE })
+  submitLab(@Request() req: Context, @Param('id') id: string) {
+    return this.trace.submitLab(req.user, id);
+  }
+
   @Post('notices/:id/simulate')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

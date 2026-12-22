@@ -35,7 +35,9 @@ export type NoticeState =
   | 'failed'
   | 'final_failure'
   | 'accepted_simulated'
-  | 'ineligible';
+  | 'ineligible'
+  | 'lab_claimed'
+  | 'submission_unconfirmed';
 export type Notice = Stamp & {
   kind: 'notice';
   regularizationId: string;
