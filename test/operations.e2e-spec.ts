@@ -1,4 +1,11 @@
-import { Controller, ForbiddenException, Get, INestApplication, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  INestApplication,
+  ServiceUnavailableException,
+  UseGuards,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
 import { getConnectionToken } from '@nestjs/mongoose';
@@ -110,6 +117,65 @@ describe('Operational probes and drain', () => {
     expect(command).toHaveBeenCalledTimes(4);
     connection.readyState = 1;
     await http.get('/api/health/ready').expect(200);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('completes negative readiness without starting a stalled persistent audit', async () => {
+    const http = request(app.getHttpServer());
+    let releaseAudit: () => void;
+    const stalled = new Promise<void>((resolve) => (releaseAudit = resolve));
+    const auditStarted = new Promise<string>((resolve) => {
+      record.mockImplementation(() => {
+        resolve('audit started');
+        return stalled;
+      });
+    });
+    connection.readyState = 0;
+    const probe = http
+      .get('/api/health/ready')
+      .expect(503, { statusCode: 503, message: 'Security service unavailable' })
+      .expect('Cache-Control', 'no-store')
+      .expect('X-Request-Id', /^[a-f0-9-]{36}$/)
+      .then(() => 'response completed');
+    try {
+      await expect(Promise.race([probe, auditStarted])).resolves.toBe('response completed');
+      expect(record).not.toHaveBeenCalled();
+    } finally {
+      releaseAudit();
+      await probe;
+    }
+  });
+
+  it('keeps unexpected readiness exceptions under the global security filter', async () => {
+    const http = request(app.getHttpServer());
+    jest
+      .spyOn(operations, 'ready')
+      .mockRejectedValueOnce(new Error('fixture-sensitive-detail'))
+      .mockRejectedValueOnce(new ServiceUnavailableException('fixture-sensitive-detail'));
+    await http.get('/api/health/ready').expect(500, {
+      statusCode: 500,
+      message: 'Internal server error',
+    });
+    await http.get('/api/health/ready').expect(503, {
+      statusCode: 503,
+      message: 'Security service unavailable',
+    });
+    expect(record).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenCalledWith('request', 'error', 'http', undefined);
+  });
+
+  it('still audits an ordinary denial and fails closed if that audit fails', async () => {
+    guardArrived = jest.fn();
+    guardGate = Promise.resolve();
+    const http = request(app.getHttpServer());
+    await http.get('/api/work/guarded').expect(403);
+    expect(record).toHaveBeenCalledWith('request', 'denied', 'http', undefined);
+    record.mockRejectedValueOnce(new Error('fixture-sensitive-detail'));
+    await http.get('/api/work/guarded').expect(503, {
+      statusCode: 503,
+      message: 'Security service unavailable',
+    });
+    expect(record).toHaveBeenCalledTimes(2);
   });
 
   it('shares only the in-flight check and observes a subsequent failure', async () => {
@@ -133,11 +199,14 @@ describe('Operational probes and drain', () => {
       .expect(200)
       .then((response) => response.body);
     await admitted;
+    const ready = jest.spyOn(operations, 'ready');
     let drained = false;
     const end = operations.beforeApplicationShutdown().then(() => (drained = true));
     try {
       await http.get('/api/health/live').expect(200);
-      await http.get('/api/health/ready').expect(503);
+      await http.get('/api/health/ready').expect(503).expect('Cache-Control', 'no-store');
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
       await http.get('/api/work').expect(503).expect('Connection', 'close');
       expect(drained).toBe(false);
     } finally {
@@ -146,6 +215,9 @@ describe('Operational probes and drain', () => {
     await expect(first).resolves.toMatchObject({ payload: { completed: true } });
     await end;
     expect(drained).toBe(true);
+    // Disposal rejects probes in middleware, before the readiness handler.
+    await http.get('/api/health/ready').expect(503).expect('Connection', 'close');
+    expect(ready).toHaveBeenCalledTimes(1);
   });
 
   it('drains a disconnected guard and the async exception audit even when Nest does not await the filter', async () => {
