@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { Throttle, seconds } from '@nestjs/throttler';
 import { Public } from '@/common/authorization/policy.decorators';
+import { EnforceThrottle } from '@/common/throttling/throttler.config';
 import {
   ConfirmSessionReplacementDto,
   ListSessionReplacementDto,
@@ -33,6 +34,7 @@ export class SessionReplacementController {
 
   @Public()
   @UseGuards(LocalAuthGuard)
+  @EnforceThrottle()
   @Throttle({ default: { ttl: seconds(60), limit: 5 } })
   @Header('Cache-Control', 'no-store')
   @Post('start')
@@ -51,6 +53,7 @@ export class SessionReplacementController {
 
   @Public()
   @UseGuards(LocalAuthGuard)
+  @EnforceThrottle()
   @Throttle({ default: { ttl: seconds(60), limit: 5 } })
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -71,6 +74,7 @@ export class SessionReplacementController {
   }
 
   @Public()
+  @EnforceThrottle()
   @Throttle({ default: { ttl: seconds(60), limit: 10 } })
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -81,6 +85,7 @@ export class SessionReplacementController {
   }
 
   @Public()
+  @EnforceThrottle()
   @Throttle({ default: { ttl: seconds(60), limit: 5 } })
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
@@ -91,6 +96,7 @@ export class SessionReplacementController {
   }
 
   @Public()
+  @EnforceThrottle()
   @Throttle({ default: { ttl: seconds(60), limit: 5 } })
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

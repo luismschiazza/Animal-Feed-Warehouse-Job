@@ -1,4 +1,7 @@
-import { ExecutionContext } from '@nestjs/common';
+import { ExecutionContext, SetMetadata } from '@nestjs/common';
+
+const ENFORCE_THROTTLE = Symbol('enforce-throttle');
+export const EnforceThrottle = () => SetMetadata(ENFORCE_THROTTLE, true);
 
 const SENSITIVE_THROTTLED_ENDPOINTS = [
   { method: 'POST', path: '/auth/login' },
@@ -6,6 +9,9 @@ const SENSITIVE_THROTTLED_ENDPOINTS = [
 ];
 
 export function shouldSkipThrottle(context: ExecutionContext): boolean {
+  // ThrottlerGuard checks skipIf before consulting a handler's @Throttle limits.
+  if (Reflect.getOwnMetadata(ENFORCE_THROTTLE, context.getHandler()) === true) return false;
+
   const request = context.switchToHttp().getRequest<{
     method?: string;
     originalUrl?: string;
