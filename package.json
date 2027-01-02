@@ -70,7 +70,7 @@
     "class-validator": "^0.14.2",
     "handlebars": "^4.7.10",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "9.13.2",
+    "mongoose": "9.13.5",
     "nest-commander": "^3.20.1",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
@@ -106,29 +106,29 @@
   },
   "overrides": {
     "test-exclude@7.0.2": {
-      "glob": "14.0.6",
-      "minimatch": "11.0.10"
+      "glob": "15.0.14",
+      "minimatch": "11.0.26"
     },
     "jest-config@30.5.2": {
-      "glob": "14.0.6"
+      "glob": "15.0.14"
     },
     "jest-runtime@30.5.2": {
-      "glob": "14.0.6"
+      "glob": "15.0.14"
     },
     "@jest/reporters@30.5.2": {
-      "glob": "14.0.6"
+      "glob": "15.0.14"
     },
     "eslint@10.14.0": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.26"
     },
     "@eslint/config-array@0.23.5": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.26"
     },
     "@typescript-eslint/typescript-estree@8.72.1": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.26"
     },
     "@trivago/prettier-plugin-sort-imports@6.0.2": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.26"
     },
     "@nestjs/platform-express": {
       "multer": "2.5.0"
