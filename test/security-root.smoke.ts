@@ -6,6 +6,7 @@ import { Connection } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import 'reflect-metadata';
 import { configureApp } from '../src/common/bootstrap/app-setup';
+import { verifySessionReplacementThrottling } from './session-replacement-throttling.fixture';
 
 // Separate process: exercise REAL AppModule wiring without Jest's ESM/Faker loader.
 async function main() {
@@ -34,6 +35,7 @@ async function main() {
       'SessionRevocation',
       'SessionLimitRevision',
       'SessionSerialization',
+      'SessionReplacement',
     ]) {
       await connection.models[name].createCollection();
       await connection.models[name].createIndexes();
@@ -152,6 +154,11 @@ async function main() {
     console.info(
       'PASS real AppModule smoke: login, audit, tenant denial, retired routes/models absent, prefix/envelope and versioned session configuration.',
     );
+    await verifySessionReplacementThrottling(app, connection, {
+      email: 'root@example.invalid',
+      password: 'smoke-only-password',
+      organizationId: organization._id.toString(),
+    });
   } finally {
     if (connection.name === database) await connection.dropDatabase();
     await app.close();
