@@ -145,6 +145,9 @@ function restoreLockPackages(lock, filename) {
 }
 test('previous reviewed locks are rejected even with simulated clean reports', () => {
   const f = reviewedCheckout(withdrawnClean(afterExpiry));
+  restoreLockPackages(f.lock, 'pre-h01-yaml-delta.json');
+  assert.equal(digest(f.lock), '1544d1f02ccc777a5842bebd369be6c8692e0ecf9ce25eb60f5bc615d56b6d2a');
+  assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);
   restoreLockPackages(f.lock, 'pre-h01-dependencies-delta.json');
   assert.equal(digest(f.lock), 'd8c9c155441bddc1a7973627191a09a117737a62c7515f8422b479d8dfcdbc4d');
   assert.throws(() => evaluate(f, afterExpiry), /AUDIT_POLICY_REJECTED: unreviewed-lock/);

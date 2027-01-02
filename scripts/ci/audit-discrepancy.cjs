@@ -10,8 +10,8 @@ const baseline = require('./audit-discrepancy-baseline.json'); // S1 archived un
 const candidate = require('./audit-discrepancy-s2-proposal.json'); // PENDING, never activated by audit input.
 const { selectProfile } = require('./audit-discrepancy-profiles.cjs');
 const { check, digest, sha, URLS } = require('./audit-official-sources.cjs');
-// Exact clean lock with the Mongoose and minimatch security updates. Not eligible for historical dispositions.
-const REVIEWED_CLEAN_LOCK = '1544d1f02ccc777a5842bebd369be6c8692e0ecf9ce25eb60f5bc615d56b6d2a';
+// Exact reviewed lock with the Mongoose, minimatch and js-yaml updates. Requires clean audits.
+const REVIEWED_CLEAN_LOCK = '7dbdb006f351000cb8e56904c7995319e6c97b632a3d344cc4f5622abc5c3dfb';
 
 function payload() {
   const root = path.resolve(__dirname, '../..');
